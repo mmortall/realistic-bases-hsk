@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Globalization;
 using System.Linq;
 using RealisticBases.AI;
+using RealisticBases.Api;
 using RealisticBases.Diagnostics;
 using RealisticBases.Integration;
 using RealisticBases.Persistence;
@@ -410,9 +411,15 @@ namespace RealisticBases.Generation
                         turret.OccupiedRect().Area != plan.Footprint.Count)
                         throw new InvalidOperationException("Turret footprint differs from plan: " + plan.DefName);
                 }
+                string providerMortarName = RealisticBasesApi.ResolveMortarDefName(settlement as Settlement, input.Equipment.Kit.Stage.Level, input.Catalog);
+                ThingDef providerMortarDef = string.IsNullOrEmpty(providerMortarName) ? null : DefDatabase<ThingDef>.GetNamedSilentFail(providerMortarName);
                 foreach (LayoutFixture court in layout.Courts)
-                    mortars.Add(Spawn(tx, ThingDefOf.Turret_Mortar, ThingDefOf.Steel, mortarOrigins[court],
+                {
+                    ThingDef mortarDef = providerMortarDef != null && providerMortarDef.size.x * providerMortarDef.size.z == ThingDefOf.Turret_Mortar.size.x * ThingDefOf.Turret_Mortar.size.z
+                        ? providerMortarDef : ThingDefOf.Turret_Mortar;
+                    mortars.Add(Spawn(tx, mortarDef, mortarDef.MadeFromStuff ? ThingDefOf.Steel : null, mortarOrigins[court],
                         map, settlement.Faction, Rotation(court.Rotation)));
+                }
 
                 ThingDef crop = DefDatabase<ThingDef>.GetNamedSilentFail(run.ProfileId == "tribal-temperate-v1" ? "Plant_Rice" : "Plant_Rice") ?? Require("Plant_Rice");
                 var hydroponicCrops = layout.Rooms.Where(r => r.Kind == LayoutRoomKind.Hydroponics)
@@ -679,6 +686,7 @@ namespace RealisticBases.Generation
                     Pawn pawn = PawnGenerator.GeneratePawn(kind, settlement.Faction, map.Tile);
                     Equip(pawn, loadout.Residents[i]);
                     tx.Own(GenSpawn.Spawn(pawn, ToCell(homes[i]), map));
+                    RealisticBasesApi.SupplyPawn(pawn, map, settlement as Settlement);
                     defenders.Add(pawn);
                 }
                 double nutritionPerDay = defenders.Sum(p => (p.needs?.food?.FoodFallPerTickAssumingCategory(HungerCategory.Fed) ?? 0) * 60000);
@@ -695,6 +703,9 @@ namespace RealisticBases.Generation
                     }
                     startupFoodUnits = Planned(startupFood.defName, null, plannedFood);
                 }
+                List<IntVec3> ammoStorage = storageCells.Select(ToCell).ToList();
+                foreach (Thing turret in turrets.Values.Concat(mortars))
+                    RealisticBasesApi.SupplyTurret(turret, map, settlement as Settlement, ammoStorage, tx.Own);
                 if (startupFoodUnits > 0) SpawnStacks(tx, startupFood, startupFoodUnits, foodCells, map);
                 if (layout.FoodSupply != null)
                     P2Log.Message("PROCEDURAL_FOOD_SUPPLY_AUDIT", "map=" + map.uniqueID + " naturalCrops=" + fields.Count +

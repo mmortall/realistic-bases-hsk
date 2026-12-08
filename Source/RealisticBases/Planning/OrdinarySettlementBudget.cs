@@ -9,7 +9,7 @@ namespace RealisticBases.Planning
     {
         internal OrdinarySettlementBudget(int wealthPercent, int equipmentValue, int importValue, int residentCost,
             int defenseAllowancePercent = 100, int baseImportValue = -1,
-            int defenseImportReserveValue = 0, int defenseReserveWatts = 0)
+            int defenseImportReserveValue = 0, int defenseReserveWatts = 0, int? residentsOverride = null)
         {
             WealthPercent = wealthPercent;
             EquipmentValue = equipmentValue;
@@ -19,7 +19,17 @@ namespace RealisticBases.Planning
             BaseImportValue = baseImportValue < 0 ? importValue : baseImportValue;
             DefenseImportReserveValue = defenseImportReserveValue;
             DefenseReserveWatts = defenseReserveWatts;
-            Residents = OrdinarySettlementPopulation.AffordableResidents(equipmentValue, residentCost);
+            Residents = residentsOverride ?? OrdinarySettlementPopulation.AffordableResidents(equipmentValue, residentCost);
+        }
+
+        internal OrdinarySettlementBudget WithOverride(int? residents, int? equipmentValue, int? defenseAllowancePercent)
+        {
+            int res = residents.HasValue ? Math.Max(OrdinarySettlementPopulation.Minimum, Math.Min(OrdinarySettlementPopulation.Maximum, residents.Value)) : Residents;
+            int eq = equipmentValue.HasValue && equipmentValue.Value > 0 ? equipmentValue.Value
+                : residents.HasValue ? Math.Max(EquipmentValue, res * StandardResidentCost) : EquipmentValue;
+            int def = defenseAllowancePercent.HasValue && defenseAllowancePercent.Value > 0 ? defenseAllowancePercent.Value : DefenseAllowancePercent;
+            return new OrdinarySettlementBudget(WealthPercent, eq, ImportValue, StandardResidentCost, def,
+                BaseImportValue, DefenseImportReserveValue, DefenseReserveWatts, res);
         }
 
         public int WealthPercent { get; }

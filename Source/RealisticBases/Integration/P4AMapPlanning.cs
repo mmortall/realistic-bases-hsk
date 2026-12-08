@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
+using RealisticBases.Api;
 using RealisticBases.Persistence;
 using RealisticBases.Planning;
 using RimWorld;
@@ -83,6 +84,15 @@ namespace RealisticBases.Integration
             }
             OrdinarySettlementBudget populationBudget = wealthPercent == 0 ? null :
                 OrdinarySettlementPopulation.Create(profile, stage, climate, wealthPercent);
+            if (populationBudget != null)
+            {
+                float threatPoints = StorytellerUtility.DefaultThreatPointsNow(Find.AnyPlayerHomeMap ?? map);
+                var sizingCtx = new SettlementSizingContext(settlement, stage.Level, populationBudget.Residents,
+                    populationBudget.EquipmentValue, populationBudget.DefenseAllowancePercent, threatPoints);
+                if (RealisticBasesApi.TryApplySizing(sizingCtx, out SettlementSizingOverride sizingOverride))
+                    populationBudget = populationBudget.WithOverride(sizingOverride.Residents,
+                        sizingOverride.EquipmentBudget, sizingOverride.DefenseAllowancePercent);
+            }
             P5StockSnapshot saleStock = populationBudget == null ? null : P5PhysicalSaleStock.AcquireForGeneration(settlement);
             var retained = populationBudget == null ? new List<Thing>() :
                 worldState.FindExisting(settlement.ID).allocatedReserves.ToList();
@@ -124,17 +134,26 @@ namespace RealisticBases.Integration
             captureWatch.Stop();
             Stopwatch planningWatch = Stopwatch.StartNew();
             ProceduralLayoutStageTimings totalStageTimings = new ProceduralLayoutStageTimings();
-            for (wallLayers = targetLayers; wallLayers >= 1; wallLayers--)
+            IReadOnlyList<string> turretPool = RealisticBasesApi.ResolveTurretPool(settlement, stage.Level, catalog);
+            P4BTurretPlanner.ActiveTurretPoolOverride = turretPool != null && turretPool.Count > 0 ? turretPool : null;
+            try
             {
-                input = new ProceduralLayoutInput(requirements, terrain, seed, catalog,
-                    new LayoutFortificationReservation(wallLayers), resources: resources,
-                    plannerDegree: plannerDegree);
-                result = ProceduralLayoutPlanner.Plan(input, requireJointSite: true);
-                capturedInputs?.Add(input);
-                capturedResults?.Add(result);
-                AddTimings(totalStageTimings, result.StageTimings);
-                if (result.Success && P4BPerimeterDepth.Minimum(terrain, result.Layout) == wallLayers) break;
-                if (wallLayers > 1) layerFallback = result.Success ? "insufficient_perimeter_breach_depth" : result.RejectionCode ?? "plan_rejected";
+                for (wallLayers = targetLayers; wallLayers >= 1; wallLayers--)
+                {
+                    input = new ProceduralLayoutInput(requirements, terrain, seed, catalog,
+                        new LayoutFortificationReservation(wallLayers), resources: resources,
+                        plannerDegree: plannerDegree);
+                    result = ProceduralLayoutPlanner.Plan(input, requireJointSite: true);
+                    capturedInputs?.Add(input);
+                    capturedResults?.Add(result);
+                    AddTimings(totalStageTimings, result.StageTimings);
+                    if (result.Success && P4BPerimeterDepth.Minimum(terrain, result.Layout) == wallLayers) break;
+                    if (wallLayers > 1) layerFallback = result.Success ? "insufficient_perimeter_breach_depth" : result.RejectionCode ?? "plan_rejected";
+                }
+            }
+            finally
+            {
+                P4BTurretPlanner.ActiveTurretPoolOverride = null;
             }
             planningWatch.Stop();
             string terrainStats = result.Success ? string.Empty : " terrainCells=" + terrain.Width * terrain.Height +

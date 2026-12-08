@@ -123,6 +123,8 @@ namespace RealisticBases.Planning
         private static readonly GridPoint[] Cardinal =
         { new GridPoint(0, -1), new GridPoint(-1, 0), new GridPoint(1, 0), new GridPoint(0, 1) };
 
+        internal static IReadOnlyList<string> ActiveTurretPoolOverride;
+
         public static IReadOnlyList<string> HeavyWeaponOrder(IEnumerable<GridPoint> targets, IEnumerable<GridPoint> positions,
             IEnumerable<string> previousGuns, double autocannonRange, double slugRange)
         {
@@ -138,8 +140,11 @@ namespace RealisticBases.Planning
             bool preferAuto = near >= longOnly;
             if (previous.Contains("Turret_Sniper") && !previous.Contains("Turret_Autocannon") && near > 0) preferAuto = true;
             if (previous.Contains("Turret_Autocannon") && !previous.Contains("Turret_Sniper") && longOnly > 0) preferAuto = false;
-            return preferAuto ? new[] { "Turret_Autocannon", "Turret_Sniper", "Turret_MiniTurret" } :
+            string[] vanilla = preferAuto ? new[] { "Turret_Autocannon", "Turret_Sniper", "Turret_MiniTurret" } :
                 new[] { "Turret_Sniper", "Turret_Autocannon", "Turret_MiniTurret" };
+            IReadOnlyList<string> pool = ActiveTurretPoolOverride;
+            if (pool == null || pool.Count == 0) return vanilla;
+            return pool.Concat(vanilla).Distinct(StringComparer.Ordinal).ToArray();
         }
 
         public static IReadOnlyList<string> Validate(ProceduralLayoutInput input, ProceduralLayout layout,
