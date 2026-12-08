@@ -45,16 +45,16 @@ namespace RealisticBases.Integration
                     " target=" + resident.CurJob?.targetA + " food=" + F(resident.needs?.food?.CurLevelPercentage ?? 1) +
                     " rest=" + F(resident.needs?.rest?.CurLevelPercentage ?? 1) + " cell=" + resident.Position);
             var duties = new List<P5GunDuty>();
-            var mortars = owned.OfType<Building_TurretGun>().Where(g => g.Spawned && g.TryGetComp<CompMannable>() != null).ToList();
-            foreach (var gun in owned.OfType<Building_TurretGun>().Where(g => g.Spawned))
+            var mortars = owned.OfType<Building_Turret>().Where(g => g.Spawned && g.TryGetComp<CompMannable>() != null).ToList();
+            foreach (var gun in owned.OfType<Building_Turret>().Where(g => g.Spawned))
             {
                 var fuel = gun.TryGetComp<CompRefuelable>();
-                var verb = gun.AttackVerb.verbProps;
-                double fuelPerProjectile = verb.consumeFuelPerShot +
+                var verb = gun.AttackVerb?.verbProps;
+                double fuelPerProjectile = verb == null ? 0 : verb.consumeFuelPerShot +
                     verb.consumeFuelPerBurst / (double)Math.Max(1, verb.burstShotCount);
-                if (mortars.Contains(gun))
+                if (mortars.Contains(gun) && gun is Building_TurretGun vanillaMortar)
                 {
-                    var projectile = gun.gun?.TryGetComp<CompChangeableProjectile>();
+                    var projectile = vanillaMortar.gun?.TryGetComp<CompChangeableProjectile>();
                     duties.Add(new P5GunDuty(gun.ThingID, "Shell_HighExplosive", P5Readiness.MortarShotsPerGunPerHour,
                         1, projectile?.LoadedShell == ThingDefOf.Shell_HighExplosive ? projectile.loadedCount : 0));
                     if (fuel != null && !Find.Storyteller.difficulty.classicMortars)
@@ -67,7 +67,20 @@ namespace RealisticBases.Integration
                         P5Readiness.DirectFireShotsPerGunPerHour,
                         fuelPerProjectile / fuel.Props.FuelMultiplierCurrentDifficulty,
                         fuel.Fuel / fuel.Props.FuelMultiplierCurrentDifficulty));
-                else P0Log.Message("P5_DUTY_UNSUPPORTED", "map=" + map.uniqueID + " gun=" + gun.ThingID);
+                else
+                {
+                    Thing gunThing = gun.GetType().GetProperty("Gun")?.GetValue(gun) as Thing;
+                    ThingWithComps host = (gunThing as ThingWithComps) ?? gun;
+                    ThingComp ammoComp = host?.AllComps?.FirstOrDefault(c => c != null && c.GetType().Name == "CompAmmoUser");
+                    ThingDef curAmmo = ammoComp?.GetType().GetProperty("CurrentAmmo")?.GetValue(ammoComp) as ThingDef;
+                    int curMag = ammoComp?.GetType().GetProperty("CurMagCount")?.GetValue(ammoComp) is int cm ? cm : 0;
+                    if (curAmmo != null)
+                        duties.Add(new P5GunDuty(gun.ThingID, curAmmo.defName,
+                            mortars.Contains(gun) ? P5Readiness.MortarShotsPerGunPerHour : P5Readiness.DirectFireShotsPerGunPerHour,
+                            1, curMag));
+                    else
+                        P0Log.Message("P5_DUTY_UNSUPPORTED", "map=" + map.uniqueID + " gun=" + gun.ThingID);
+                }
             }
             if (mortars.Count > 0)
             {
@@ -88,7 +101,7 @@ namespace RealisticBases.Integration
                 " stableAtCurrentTemp=" + F(stableNutrition) + " requiredNutrition=" + F(requiredNutrition) +
                 " foodCovered=" + (stableNutrition + 0.00001 >= requiredNutrition) +
                 " combatHours=6 dutyMortarShotsPerGunHour=2 dutyDirectProjectilesPerGunHour=20 guns=" +
-                owned.OfType<Building_TurretGun>().Count(g => g.Spawned) + " combatCovered=" + combat.Covered +
+                owned.OfType<Building_Turret>().Count(g => g.Spawned) + " combatCovered=" + combat.Covered +
                 " powerNets=" + power.Select(p => p.PowerNet).Where(n => n != null).Distinct().Count() +
                 " actualLoadW=" + F(actualLoad) + " ratedLoadW=" + F(ratedLoad) + " chargeWd=" + F(charge) +
                 " outageGenerationW=0 outageHours=6 reserveFloorWd=0 actualOutageCovered=" + actualOutage.Covered +

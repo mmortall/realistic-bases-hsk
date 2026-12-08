@@ -19,10 +19,25 @@ namespace RealisticBases.Api
         public List<string> turrets = new List<string>();
         public List<string> mortars = new List<string>();
 
+        public override IEnumerable<string> ConfigErrors()
+        {
+            foreach (string err in base.ConfigErrors()) yield return err;
+            if (!string.IsNullOrEmpty(minStage) && !Enum.TryParse(minStage, true, out SettlementTechStageLevel _))
+                yield return $"DefensePoolDef '{defName}' has invalid minStage '{minStage}'.";
+            if (!string.IsNullOrEmpty(maxStage) && !Enum.TryParse(maxStage, true, out SettlementTechStageLevel _))
+                yield return $"DefensePoolDef '{defName}' has invalid maxStage '{maxStage}'.";
+        }
+
         public bool Matches(Settlement settlement, SettlementTechStageLevel stage)
         {
-            if (Enum.TryParse(minStage, true, out SettlementTechStageLevel min) && stage < min) return false;
-            if (Enum.TryParse(maxStage, true, out SettlementTechStageLevel max) && stage > max) return false;
+            if (!string.IsNullOrEmpty(minStage))
+            {
+                if (!Enum.TryParse(minStage, true, out SettlementTechStageLevel min) || stage < min) return false;
+            }
+            if (!string.IsNullOrEmpty(maxStage))
+            {
+                if (!Enum.TryParse(maxStage, true, out SettlementTechStageLevel max) || stage > max) return false;
+            }
             if (factionDefs != null && factionDefs.Count > 0)
             {
                 string f = settlement?.Faction?.def?.defName;
@@ -168,7 +183,13 @@ namespace RealisticBases.Api
             {
                 if (def.mortars == null) continue;
                 foreach (string name in def.mortars)
-                    if (!string.IsNullOrEmpty(name) && DefDatabase<ThingDef>.GetNamedSilentFail(name) != null) return name;
+                {
+                    if (string.IsNullOrEmpty(name)) continue;
+                    ThingDef td = DefDatabase<ThingDef>.GetNamedSilentFail(name);
+                    if (td == null || td.building?.IsMortar != true) continue;
+                    if (catalog != null && !catalog.IsLegal(name, new SettlementTechStage(stage, null))) continue;
+                    return name;
+                }
             }
             return null;
         }

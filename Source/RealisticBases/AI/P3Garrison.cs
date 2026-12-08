@@ -952,17 +952,24 @@ namespace RealisticBases.AI
         {
             if (!Controls(pawn)) return null;
             Thing assignedGun = AssignedMortar(pawn);
-            if (assignedGun == null || assignedGun.Destroyed || !(assignedGun is Building_TurretGun turret) || AssignedRole(pawn) != GarrisonRole.MortarOperator)
+            if (assignedGun == null || assignedGun.Destroyed || !(assignedGun is Building_Turret turret) || AssignedRole(pawn) != GarrisonRole.MortarOperator)
                 return null;
             if (!pawn.CanReserve(turret)) return null;
-            CompChangeableProjectile shell = turret.gun?.TryGetComp<CompChangeableProjectile>();
-            Thing ammo = shell?.LoadedShell == null ? JobDriver_ManTurret.FindAmmoForTurret(pawn, turret) : null;
-            if (shell?.LoadedShell == null && (ammo == null || !RouteAvoidingInteriorDanger(pawn, ammo.Position, 160))) return null;
-            CompRefuelable fuel = turret.TryGetComp<CompRefuelable>();
-            Thing fuelSource = fuel != null && !fuel.HasFuel && !Find.Storyteller.difficulty.classicMortars
-                ? JobDriver_ManTurret.FindFuelForTurret(pawn, turret) : null;
-            if (fuel != null && !fuel.HasFuel && !Find.Storyteller.difficulty.classicMortars &&
-                (fuelSource == null || !RouteAvoidingInteriorDanger(pawn, fuelSource.Position, 160))) return null;
+            if (turret is Building_TurretGun vanillaTurret)
+            {
+                CompChangeableProjectile shell = vanillaTurret.gun?.TryGetComp<CompChangeableProjectile>();
+                Thing ammo = shell?.LoadedShell == null ? JobDriver_ManTurret.FindAmmoForTurret(pawn, vanillaTurret) : null;
+                if (shell?.LoadedShell == null && (ammo == null || !RouteAvoidingInteriorDanger(pawn, ammo.Position, 160))) return null;
+                CompRefuelable fuel = vanillaTurret.TryGetComp<CompRefuelable>();
+                Thing fuelSource = fuel != null && !fuel.HasFuel && !Find.Storyteller.difficulty.classicMortars
+                    ? JobDriver_ManTurret.FindFuelForTurret(pawn, vanillaTurret) : null;
+                if (fuel != null && !fuel.HasFuel && !Find.Storyteller.difficulty.classicMortars &&
+                    (fuelSource == null || !RouteAvoidingInteriorDanger(pawn, fuelSource.Position, 160))) return null;
+            }
+            else if (!CeTurretHasAmmoOrStock(turret))
+            {
+                return null;
+            }
             Job job = JobMaker.MakeJob(JobDefOf.ManTurret, turret);
             // Include the bounded walk from housing, barrel service, magazine
             // pickup and return before an override can interrupt loading.
@@ -992,10 +999,10 @@ namespace RealisticBases.AI
             WorkGiver_Refuel refuel = DefDatabase<WorkGiverDef>.GetNamedSilentFail("Refuel")?.Worker as WorkGiver_Refuel;
             WorkGiver_Refuel rearm = DefDatabase<WorkGiverDef>.GetNamedSilentFail("RearmTurrets")?.Worker as WorkGiver_Refuel;
             foreach (Thing thing in ownedThings.Where(t => t != null && t.Spawned && t.TryGetComp<CompRefuelable>() != null)
-                .OrderByDescending(t => t is Building_TurretGun && t.TryGetComp<CompMannable>() == null)
+                .OrderByDescending(t => t is Building_Turret && t.TryGetComp<CompMannable>() == null)
                 .ThenBy(t => t.thingIDNumber))
             {
-                if (thing is Building_TurretGun && thing.TryGetComp<CompMannable>() != null) continue;
+                if (thing is Building_Turret && thing.TryGetComp<CompMannable>() != null) continue;
                 if (!serviceRetry.Allowed(pawn.thingIDNumber, thing.thingIDNumber, GenTicks.TicksGame)) continue;
                 WorkGiver_Refuel worker = thing is Building_Turret ? rearm : refuel;
                 if (worker != null && worker.HasJobOnThing(pawn, thing))
@@ -1004,6 +1011,21 @@ namespace RealisticBases.AI
                     if (thing is Building_Turret && native?.def == JobDefOf.RearmTurret)
                         native.def = RBDefOf.RB_P3_BoundedRearm;
                     if (SupportJobSafe(pawn, native)) return native;
+                }
+            }
+            WorkGiver_Scanner ceReload = (DefDatabase<WorkGiverDef>.GetNamedSilentFail("ReloadTurret")
+                ?? DefDatabase<WorkGiverDef>.GetNamedSilentFail("CE_ReloadTurret"))?.Worker as WorkGiver_Scanner;
+            if (ceReload != null)
+            {
+                foreach (Thing thing in ownedThings.Where(t => t != null && t.Spawned && t is Building_Turret && t.TryGetComp<CompMannable>() == null)
+                    .OrderBy(t => t.thingIDNumber))
+                {
+                    if (!serviceRetry.Allowed(pawn.thingIDNumber, thing.thingIDNumber, GenTicks.TicksGame)) continue;
+                    if (ceReload.HasJobOnThing(pawn, thing))
+                    {
+                        Job reloadJob = ceReload.JobOnThing(pawn, thing);
+                        if (SupportJobSafe(pawn, reloadJob)) return reloadJob;
+                    }
                 }
             }
             WorkGiver_HaulGeneral haul = DefDatabase<WorkGiverDef>.GetNamedSilentFail("HaulGeneral")?.Worker as WorkGiver_HaulGeneral;
@@ -1984,25 +2006,59 @@ namespace RealisticBases.AI
 
         private bool GunAvailable(Thing gun)
         {
-            if (!(gun is Building_TurretGun turret) || !gun.Spawned || gun.Destroyed) return false;
-            CompChangeableProjectile shell = turret.gun?.TryGetComp<CompChangeableProjectile>();
-            CompRefuelable barrel = gun.TryGetComp<CompRefuelable>();
-            bool NearbyStock(string defName) => operatingStocks.Any(t => t != null && t.Spawned &&
-                t.def.defName == defName && t.Position.InHorDistOf(gun.Position, 40f) &&
-                map.reachability.CanReach(gun.InteractionCell, t, PathEndMode.OnCell, TraverseParms.For(TraverseMode.PassDoors)));
-            bool CarriedStock(string defName) => defenders.Any(p => p != null && p.Spawned && AssignedMortar(p) == gun &&
-                p.CurJobDef == JobDefOf.ManTurret && p.carryTracker?.CarriedThing?.def.defName == defName);
-            bool available(string defName) => NearbyStock(defName) || CarriedStock(defName);
-            return (shell?.LoadedShell != null || available("Shell_HighExplosive") ||
-                incendiarySafe && available("Shell_Incendiary")) &&
-                (Find.Storyteller.difficulty.classicMortars || barrel == null || barrel.HasFuel || available("ReinforcedBarrel"));
+            if (!(gun is Building_Turret turret) || !gun.Spawned || gun.Destroyed) return false;
+            if (turret is Building_TurretGun vanillaTurret)
+            {
+                CompChangeableProjectile shell = vanillaTurret.gun?.TryGetComp<CompChangeableProjectile>();
+                CompRefuelable barrel = gun.TryGetComp<CompRefuelable>();
+                bool NearbyStock(string defName) => operatingStocks.Any(t => t != null && t.Spawned &&
+                    t.def.defName == defName && t.Position.InHorDistOf(gun.Position, 40f) &&
+                    map.reachability.CanReach(gun.InteractionCell, t, PathEndMode.OnCell, TraverseParms.For(TraverseMode.PassDoors)));
+                bool CarriedStock(string defName) => defenders.Any(p => p != null && p.Spawned && AssignedMortar(p) == gun &&
+                    p.CurJobDef == JobDefOf.ManTurret && p.carryTracker?.CarriedThing?.def.defName == defName);
+                bool available(string defName) => NearbyStock(defName) || CarriedStock(defName);
+                return (shell?.LoadedShell != null || available("Shell_HighExplosive") ||
+                    incendiarySafe && available("Shell_Incendiary")) &&
+                    (Find.Storyteller.difficulty.classicMortars || barrel == null || barrel.HasFuel || available("ReinforcedBarrel"));
+            }
+            return CeTurretHasAmmoOrStock(turret);
+        }
+
+        private bool CeTurretHasAmmoOrStock(Building_Turret turret)
+        {
+            if (turret == null || !turret.Spawned || turret.Destroyed) return false;
+            Thing gunThing = turret.GetType().GetProperty("Gun")?.GetValue(turret) as Thing
+                ?? turret.GetType().GetField("gun")?.GetValue(turret) as Thing;
+            ThingWithComps host = (gunThing as ThingWithComps) ?? turret;
+            ThingComp ammoComp = host?.AllComps?.FirstOrDefault(c => c != null && c.GetType().Name == "CompAmmoUser");
+            if (ammoComp == null) return true;
+            if (ammoComp.GetType().GetProperty("UseAmmo")?.GetValue(ammoComp) is bool useAmmo && !useAmmo) return true;
+            if (ammoComp.GetType().GetProperty("CurMagCount")?.GetValue(ammoComp) is int cur && cur > 0) return true;
+            ThingDef curAmmo = ammoComp.GetType().GetProperty("CurrentAmmo")?.GetValue(ammoComp) as ThingDef;
+            if (curAmmo == null) return false;
+            return map.listerThings.ThingsOfDef(curAmmo).Any(t => t != null && t.Spawned && t.Position.InHorDistOf(turret.Position, 40f));
         }
 
         private string MortarLoadedShell()
         {
-            Building_TurretGun turret = mortar as Building_TurretGun;
-            CompChangeableProjectile projectile = turret?.gun?.TryGetComp<CompChangeableProjectile>();
-            return projectile?.LoadedShell == null ? "none" : projectile.LoadedShell.defName + "x" + projectile.loadedCount;
+            if (mortar is Building_TurretGun turret)
+            {
+                CompChangeableProjectile projectile = turret.gun?.TryGetComp<CompChangeableProjectile>();
+                return projectile?.LoadedShell == null ? "none" : projectile.LoadedShell.defName + "x" + projectile.loadedCount;
+            }
+            if (mortar is Building_Turret ceTurret)
+            {
+                Thing gunThing = ceTurret.GetType().GetProperty("Gun")?.GetValue(ceTurret) as Thing;
+                ThingWithComps host = (gunThing as ThingWithComps) ?? ceTurret;
+                ThingComp ammoComp = host?.AllComps?.FirstOrDefault(c => c != null && c.GetType().Name == "CompAmmoUser");
+                if (ammoComp != null)
+                {
+                    ThingDef curAmmo = ammoComp.GetType().GetProperty("CurrentAmmo")?.GetValue(ammoComp) as ThingDef;
+                    int cur = ammoComp.GetType().GetProperty("CurMagCount")?.GetValue(ammoComp) is int c ? c : 0;
+                    return curAmmo == null ? "none" : curAmmo.defName + "x" + cur;
+                }
+            }
+            return "none";
         }
 
         private static IntVec3 ToCell(GridPoint point) => new IntVec3(point.X, 0, point.Z);

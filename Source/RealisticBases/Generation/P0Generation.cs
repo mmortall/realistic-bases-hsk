@@ -124,6 +124,8 @@ namespace RealisticBases.Generation
 
         public override void Generate(Map map, GenStepParams parms)
         {
+            LastGeneratedMapId = -1;
+            LastGeneratedProcedural = false;
             string before = P0MapAudit.TerrainRoofChecksum(map);
             string layersBefore = P0MapAudit.TerrainLayerRoofChecksum(map);
             Settlement settlement = map.Parent as Settlement;
