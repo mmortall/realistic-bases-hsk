@@ -39,14 +39,22 @@ namespace RealisticBasesHSK
             int embrasures = UpgradeEmbrasures(map, faction, tech, useEmbrasureDoctrine);
             int obstacles = PlaceObstacleBelt(map, faction, tech);
             int siege = tech == TechLevel.Medieval ? PlaceMedievalSiege(map, settlement, faction, ammoProvider) : 0;
-            int geared = EquipGarrisonMilitaryGear(map, faction, tech);
+            FortGrid livingGrid = FortGrid.Build(map, faction);
+            string livingSummary = HskLivingInteriors.Apply(map, faction, tech, livingGrid);
+            List<ClassifiedRoom> classifiedRooms = HskRoomClassifier.ClassifyAll(map, faction);
+            string economySummary = HskLivingEconomy.Apply(map, faction, tech, livingGrid, classifiedRooms);
+            string rolesSummary = HskGarrisonRoles.Apply(map, settlement, faction, tech, classifiedRooms, ammoProvider);
             int movedAnimals = EjectWildAnimals(map, faction);
+            string chokeSummary = HskChokepointMinelayer.Apply(map, faction, tech);
 
-            if (clearedPlants + upgradedWalls + pavedCells + irrigation + upgradedTurrets + embrasures + obstacles + siege + geared + movedAnimals > 0)
+            if (clearedPlants + upgradedWalls + pavedCells + irrigation + upgradedTurrets + embrasures + obstacles + siege + movedAnimals > 0
+                || !string.IsNullOrEmpty(livingSummary) || !string.IsNullOrEmpty(economySummary)
+                || !string.IsNullOrEmpty(rolesSummary) || !string.IsNullOrEmpty(chokeSummary))
             {
                 map.powerNetManager.UpdatePowerNetsAndConnections_First();
                 PowerAllTurrets(map, faction);
-                Log.Message($"[RealisticBasesHSK] Post-spawn on {settlement.Label} ({tech}, embrasuresDoctrine={useEmbrasureDoctrine}): clearedPlants={clearedPlants}, walls/doors={upgradedWalls}, paved/plowed={pavedCells}, irrigation={irrigation}, turrets={upgradedTurrets}, embrasures/traps={embrasures}, obstacles={obstacles}, siege={siege}, geared={geared}, movedAnimals={movedAnimals}");
+                map.reachability?.ClearCache();
+                Log.Message($"[RealisticBasesHSK] Post-spawn on {settlement.Label} ({tech}, embrasuresDoctrine={useEmbrasureDoctrine}): clearedPlants={clearedPlants}, walls/doors={upgradedWalls}, paved/plowed={pavedCells}, irrigation={irrigation}, turrets={upgradedTurrets}, embrasures/traps={embrasures}, obstacles={obstacles}, siege={siege}, {livingSummary}, {economySummary}, {rolesSummary}, {chokeSummary}, movedAnimals={movedAnimals}");
             }
         }
 

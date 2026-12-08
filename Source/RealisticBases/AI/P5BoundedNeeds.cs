@@ -28,8 +28,10 @@ namespace RealisticBases.AI
         public override ThinkResult TryIssueJobPackage(Pawn pawn, JobIssueParams jobParams)
         {
             var controller = pawn.Map?.GetComponent<P3GarrisonController>();
-            if (controller == null || !controller.Controls(pawn) ||
-                !controller.P5NeedsRelief(pawn) && !controller.P5OffDuty(pawn)) return ThinkResult.NoJob;
+            if (controller == null || !controller.Controls(pawn)) return ThinkResult.NoJob;
+            bool allowedRole = controller.P5NeedsRelief(pawn) || controller.P5OffDuty(pawn)
+                || controller.P5IsCivilianOrPatient(pawn);
+            if (!allowedRole) return ThinkResult.NoJob;
             float oldRadius = pawn.mindState.maxDistToSquadFlag;
             ThinkResult result;
             try
@@ -54,10 +56,14 @@ namespace RealisticBases.AI
         protected override Job TryGiveJob(Pawn pawn)
         {
             var controller = pawn.Map?.GetComponent<P3GarrisonController>();
-            if (controller == null || !controller.Controls(pawn) || !controller.P5NeedsRelief(pawn) ||
-                !pawn.health.HasHediffsNeedingTend() || RestUtility.DisturbancePreventsLyingDown(pawn)) return null;
+            if (controller == null || !controller.Controls(pawn)) return null;
+            bool isPatientRole = controller.P5IsPatient(pawn);
+            bool needRest = isPatientRole
+                ? HealthAIUtility.ShouldSeekMedicalRest(pawn)
+                : (controller.P5NeedsRelief(pawn) && pawn.health.HasHediffsNeedingTend());
+            if (!needRest || RestUtility.DisturbancePreventsLyingDown(pawn)) return null;
             if (pawn.Downed && (!pawn.health.CanCrawl || pawn.GetPosture().InBed())) return null;
-            if (SelfTendDue(pawn))
+            if (!isPatientRole && SelfTendDue(pawn))
             {
                 // Vanilla JobGiver_SelfTend, once the doctors leave a bleeding
                 // patient waiting: no medicine, a single tend.
@@ -78,5 +84,17 @@ namespace RealisticBases.AI
             pawn.health.capacities.CapableOf(PawnCapacityDefOf.Manipulation) &&
             pawn.health.hediffSet.hediffs.Any(h => h.TendableNow() && h.Bleeding && h.ageTicks >= SelfTendWaitTicks) &&
             pawn.Map.reservationManager.CanReserve(pawn, pawn);
+    }
+
+    // Non-combatant workers perform safe indoor/compound tasks (cooking, cleaning, repairing, refueling)
+    // in peacetime, and shelter indoors away from perimeter/interior threats during assaults.
+    public sealed class JobGiver_P3CivilianWorkOrHide : ThinkNode_JobGiver
+    {
+        protected override Job TryGiveJob(Pawn pawn)
+        {
+            var controller = pawn.Map?.GetComponent<P3GarrisonController>();
+            if (controller == null || !controller.Controls(pawn)) return null;
+            return controller.TryGiveCivilianJob(pawn);
+        }
     }
 }

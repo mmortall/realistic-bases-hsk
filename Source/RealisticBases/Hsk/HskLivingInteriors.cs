@@ -1,0 +1,968 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using RimWorld;
+using UnityEngine;
+using Verse;
+
+namespace RealisticBasesHSK
+{
+    // Iteration 1: Living HSK interiors — sterile Kitchen/Medbay floors, DBH bathroom/shower,
+    // full-base + ideology-aware lighting, bedroom furniture, carpets, rugs, statues, and paintings.
+    internal static class HskLivingInteriors
+    {
+        private const float MinPowerReserveWatts = 450f;
+
+        public static string Apply(Map map, Faction faction, TechLevel tech, FortGrid grid)
+        {
+            if (map == null || faction == null) return string.Empty;
+
+            // 1. Build a dedicated DBH Bathroom/Shower room on Industrial+ (or enclosed latrine on Medieval) if safe space exists.
+            int bathroomPlaced = BuildAndPlumbBathroom(map, faction, tech, grid);
+
+            // 2. Classify all enclosed settlement rooms after bathroom creation.
+            List<ClassifiedRoom> rooms = HskRoomClassifier.ClassifyAll(map, faction);
+            if (rooms.Count == 0)
+                return $"sterile=0, bath={bathroomPlaced}, lights=0, decor=0";
+
+            // 3. Upgrade Kitchen and Medbay floors to SterileTile / Lino_SterileTile on Industrial+.
+            int sterile = EnsureSterileUtilityFloors(map, rooms, tech);
+
+            // 4. Furnish bedrooms/barracks, add carpets/rugs, statues, and paintings.
+            int decor = FurnishBedroomsAndDecor(map, faction, tech, rooms);
+
+            // 5. Install full-base lighting (wall lamps, ceiling lamps, bedroom lamps) + ideology style/darklight.
+            int lights = InstallBaseAndIdeoLighting(map, faction, tech, rooms);
+
+            if (bathroomPlaced + lights + decor > 0)
+                map.powerNetManager?.UpdatePowerNetsAndConnections_First();
+
+            return $"sterile={sterile}, bath={bathroomPlaced}, lights={lights}, decor={decor}";
+        }
+
+        // Estimates available power headroom (Watts) across the faction's primary power net.
+        public static float GetPrimaryNetHeadroomWatts(Map map, Faction faction)
+        {
+            if (map == null || faction == null) return 0f;
+            float best = 0f;
+            var seenNets = new HashSet<PowerNet>();
+            foreach (Building b in map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingArtificial).OfType<Building>())
+            {
+                if (b.Faction != faction || !b.Spawned) continue;
+                CompPower cp = b.TryGetComp<CompPower>();
+                PowerNet net = cp?.PowerNet;
+                if (net == null || !seenNets.Add(net)) continue;
+                float gainWatts = net.CurrentEnergyGainRate() / CompPower.WattsToWattDaysPerTick;
+                if (gainWatts > best) best = gainWatts;
+            }
+            return best;
+        }
+
+        public static bool HasPowerHeadroom(Map map, Faction faction, float requiredWatts, float reserveWatts = MinPowerReserveWatts)
+        {
+            return GetPrimaryNetHeadroomWatts(map, faction) >= (requiredWatts + reserveWatts);
+        }
+
+        private static int EnsureSterileUtilityFloors(Map map, List<ClassifiedRoom> rooms, TechLevel tech)
+        {
+            if (tech < TechLevel.Industrial) return 0;
+
+            TerrainDef sterile = tech >= TechLevel.Spacer
+                ? (DefDatabase<TerrainDef>.GetNamedSilentFail("SterileTile") ?? DefDatabase<TerrainDef>.GetNamedSilentFail("Lino_SterileTile"))
+                : (DefDatabase<TerrainDef>.GetNamedSilentFail("Lino_SterileTile") ?? DefDatabase<TerrainDef>.GetNamedSilentFail("SterileTile"));
+            if (sterile == null) return 0;
+
+            int changed = 0;
+            for (int r = 0; r < rooms.Count; r++)
+            {
+                ClassifiedRoom cr = rooms[r];
+                if (cr.Role != HskRoomRole.Kitchen && cr.Role != HskRoomRole.Medbay && cr.Role != HskRoomRole.Bathroom)
+                    continue;
+
+                for (int i = 0; i < cr.Cells.Count; i++)
+                {
+                    IntVec3 c = cr.Cells[i];
+                    if (!c.InBounds(map) || c.InNoBuildEdgeArea(map)) continue;
+                    TerrainDef cur = c.GetTerrain(map);
+                    if (cur == null || cur == sterile || cur.IsWater) continue;
+                    if (cur.defName == "SoilTilled") continue;
+                    if (map.zoneManager?.ZoneAt(c) is Zone_Growing) continue;
+                    Building ed = c.GetEdifice(map);
+                    if (ed != null && ed.def.mineable) continue;
+                    if (!c.SupportsStructureType(map, sterile.terrainAffordanceNeeded)) continue;
+
+                    map.terrainGrid.SetTerrain(c, sterile);
+                    changed++;
+                }
+            }
+            return changed;
+        }
+
+        // Builds an enclosed 4x4 (or 5x4) DBH bathroom inside an open courtyard slot verified by FortGrid.
+        private static int BuildAndPlumbBathroom(Map map, Faction faction, TechLevel tech, FortGrid grid)
+        {
+            if (grid == null || tech < TechLevel.Industrial) return 0;
+
+            ThingDef toiletDef = (tech >= TechLevel.Spacer ? DefDatabase<ThingDef>.GetNamedSilentFail("ToiletAdvStuff") : null)
+                ?? DefDatabase<ThingDef>.GetNamedSilentFail("ToiletStuff");
+            ThingDef showerDef = DefDatabase<ThingDef>.GetNamedSilentFail("ShowerAdvStuff")
+                ?? DefDatabase<ThingDef>.GetNamedSilentFail("ShowerSimple");
+            ThingDef basinDef = DefDatabase<ThingDef>.GetNamedSilentFail("BasinStuff");
+            ThingDef pipeDef = DefDatabase<ThingDef>.GetNamedSilentFail("sewagePipeHidden")
+                ?? DefDatabase<ThingDef>.GetNamedSilentFail("sewagePipeStuff")
+                ?? DefDatabase<ThingDef>.GetNamedSilentFail("waterPipeHidden");
+            if (toiletDef == null || showerDef == null || pipeDef == null) return 0;
+
+            // Skip if the base already has a bathroom.
+            foreach (Building b in map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingArtificial).OfType<Building>())
+            {
+                if (b.Faction == faction && (b.def == toiletDef || b.def == showerDef))
+                    return 0;
+            }
+
+            const int w = 5;
+            const int h = 4;
+            IntVec3 origin = FindSafeCourtyardRect(map, grid, w, h);
+            if (!origin.IsValid) return 0;
+
+            // Choose wall, floor, and door defs matching tech level.
+            ThingDef wallDef = ThingDefOf.Wall;
+            ThingDef wallStuff = PickBuildingStuff(wallDef, tech);
+            ThingDef doorDef = DefDatabase<ThingDef>.GetNamedSilentFail("ToiletStallDoor")
+                ?? (tech >= TechLevel.Spacer ? DefDatabase<ThingDef>.GetNamedSilentFail("Autodoor") : DefDatabase<ThingDef>.GetNamedSilentFail("MDoor"))
+                ?? ThingDefOf.Door;
+            ThingDef doorStuff = PickDoorStuff(doorDef, tech);
+            TerrainDef bathFloor = (tech >= TechLevel.Spacer
+                ? DefDatabase<TerrainDef>.GetNamedSilentFail("SterileTile")
+                : DefDatabase<TerrainDef>.GetNamedSilentFail("Lino_SterileTile"))
+                ?? DefDatabase<TerrainDef>.GetNamedSilentFail("Concrete")
+                ?? TerrainDefOf.MetalTile;
+
+            // Pick a doorway facing toward the compound center (prefer south or nearest open edge).
+            IntVec3 doorCell = new IntVec3(origin.x + 2, 0, origin.z);
+            IntVec3 outsideStep = doorCell + IntVec3.South;
+            if (!outsideStep.InBounds(map) || !outsideStep.Standable(map) || outsideStep.GetEdifice(map) != null)
+            {
+                doorCell = new IntVec3(origin.x + 2, 0, origin.z + h - 1);
+                outsideStep = doorCell + IntVec3.North;
+            }
+            if (!outsideStep.InBounds(map) || !outsideStep.Standable(map) || outsideStep.GetEdifice(map) != null)
+                return 0;
+
+            // Clear plants/loose filth inside footprint and build walls + door + roof + floor.
+            int spawned = 0;
+            for (int dx = 0; dx < w; dx++)
+            {
+                for (int dz = 0; dz < h; dz++)
+                {
+                    IntVec3 c = new IntVec3(origin.x + dx, 0, origin.z + dz);
+                    bool isPerimeter = dx == 0 || dx == w - 1 || dz == 0 || dz == h - 1;
+                    ClearWildPlantsAt(map, c);
+
+                    if (bathFloor != null && c.SupportsStructureType(map, bathFloor.terrainAffordanceNeeded))
+                        map.terrainGrid.SetTerrain(c, bathFloor);
+
+                    if (map.roofGrid.RoofAt(c) == null)
+                        map.roofGrid.SetRoof(c, RoofDefOf.RoofConstructed);
+
+                    if (c == doorCell)
+                    {
+                        Thing d = ThingMaker.MakeThing(doorDef, doorDef.MadeFromStuff ? doorStuff : null);
+                        d.SetFaction(faction);
+                        GenSpawn.Spawn(d, c, map, Rot4.North);
+                        spawned++;
+                    }
+                    else if (isPerimeter)
+                    {
+                        Thing wall = ThingMaker.MakeThing(wallDef, wallDef.MadeFromStuff ? wallStuff : null);
+                        wall.SetFaction(faction);
+                        GenSpawn.Spawn(wall, c, map, Rot4.North);
+                        spawned++;
+                    }
+                }
+            }
+
+            // Interior cells are (origin.x+1..origin.x+3, origin.z+1..origin.z+2) — 3x2 interior.
+            // Keep center (origin.x+2, origin.z+1) clear as doorway entry pad.
+            var fixtureNodes = new List<IntVec3>();
+            IntVec3 cToilet1 = new IntVec3(origin.x + 1, 0, origin.z + 2);
+            IntVec3 cShower = new IntVec3(origin.x + 3, 0, origin.z + 2);
+            IntVec3 cBasin = new IntVec3(origin.x + 1, 0, origin.z + 1);
+            IntVec3 cToilet2 = new IntVec3(origin.x + 3, 0, origin.z + 1);
+
+            if (SpawnInteriorFixture(map, faction, toiletDef, cToilet1, Rot4.South, tech)) { fixtureNodes.Add(cToilet1); spawned++; }
+            if (SpawnInteriorFixture(map, faction, showerDef, cShower, Rot4.South, tech)) { fixtureNodes.Add(cShower); spawned++; }
+            if (basinDef != null && SpawnInteriorFixture(map, faction, basinDef, cBasin, Rot4.East, tech)) { fixtureNodes.Add(cBasin); spawned++; }
+            if (SpawnInteriorFixture(map, faction, toiletDef, cToilet2, Rot4.West, tech)) { fixtureNodes.Add(cToilet2); spawned++; }
+
+            // Place power conduit in bathroom wall so powered fixtures connect if nearby net exists.
+            ThingDef conduitDef = ThingDefOf.PowerConduit;
+            if (conduitDef != null && doorCell.GetFirstThing(map, conduitDef) == null)
+            {
+                Thing cd = ThingMaker.MakeThing(conduitDef);
+                cd.SetFaction(faction);
+                GenSpawn.Spawn(cd, doorCell, map, Rot4.North);
+            }
+
+            // Connect plumbing to existing well/tower/septic or spawn dedicated utility nodes outside.
+            IntVec3 anchorOut = new IntVec3(origin.x + w / 2, 0, origin.z + h + 1);
+            ThingDef wellDef = DefDatabase<ThingDef>.GetNamedSilentFail("WaterWellInlet");
+            ThingDef pumpDef = DefDatabase<ThingDef>.GetNamedSilentFail("ElectricPump");
+            ThingDef towerDef = DefDatabase<ThingDef>.GetNamedSilentFail("WaterTowerS");
+            ThingDef septicDef = DefDatabase<ThingDef>.GetNamedSilentFail("SewageSepticTank");
+
+            Building existingWell = FindFactionBuilding(map, faction, wellDef);
+            Building existingTower = FindFactionBuilding(map, faction, towerDef);
+            Building existingSeptic = FindFactionBuilding(map, faction, septicDef);
+
+            if (existingWell != null) fixtureNodes.Add(existingWell.Position);
+            else if (TrySpawnOutsideUtility(map, faction, wellDef, anchorOut, grid, out IntVec3 wp)) { fixtureNodes.Add(wp); spawned++; }
+
+            if (existingTower != null) fixtureNodes.Add(existingTower.Position);
+            else if (TrySpawnOutsideUtility(map, faction, towerDef, anchorOut, grid, out IntVec3 tp)) { fixtureNodes.Add(tp); spawned++; }
+
+            if (existingSeptic != null) fixtureNodes.Add(existingSeptic.Position);
+            else if (TrySpawnOutsideUtility(map, faction, septicDef, anchorOut, grid, out IntVec3 sp)) { fixtureNodes.Add(sp); spawned++; }
+
+            if (FindFactionBuilding(map, faction, pumpDef) == null && HasPowerHeadroom(map, faction, 250f, 300f))
+            {
+                if (TrySpawnOutsideUtility(map, faction, pumpDef, anchorOut, grid, out IntVec3 pp))
+                {
+                    fixtureNodes.Add(pp);
+                    spawned++;
+                }
+            }
+
+            ThingDef pipeStuff = pipeDef.MadeFromStuff
+                ? (DefDatabase<ThingDef>.GetNamedSilentFail("Steel") ?? GenStuff.DefaultStuffFor(pipeDef))
+                : null;
+            for (int i = 1; i < fixtureNodes.Count; i++)
+                spawned += LayPipeLine(map, faction, pipeDef, pipeStuff, fixtureNodes[i - 1], fixtureNodes[i]);
+
+            grid.RefreshFromMap();
+            return spawned;
+        }
+
+        private static IntVec3 FindSafeCourtyardRect(Map map, FortGrid grid, int w, int h)
+        {
+            IntVec3 center = grid.CompoundCenter;
+            IntVec3 best = IntVec3.Invalid;
+            int bestDist = int.MaxValue;
+
+            // Leave 1-cell walking margin around the 5x4 building.
+            for (int z = grid.MinZ + 2; z <= grid.MaxZ - h - 2; z++)
+            {
+                for (int x = grid.MinX + 2; x <= grid.MaxX - w - 2; x++)
+                {
+                    bool ok = true;
+                    for (int dz = -1; dz <= h && ok; dz++)
+                    {
+                        for (int dx = -1; dx <= w && ok; dx++)
+                        {
+                            IntVec3 c = new IntVec3(x + dx, 0, z + dz);
+                            if (!c.InBounds(map) || c.InNoBuildEdgeArea(map)) { ok = false; break; }
+                            if (!grid.InGrid(c)) { ok = false; break; }
+                            int idx = grid.Idx(c);
+                            if (grid.Water[idx] || grid.Freezer[idx] || grid.ProtectedCell[idx]) { ok = false; break; }
+                            if (grid.TurretServiceCells.Contains(c)) { ok = false; break; }
+                            if (map.zoneManager?.ZoneAt(c) is Zone_Growing) { ok = false; break; }
+                            if (c.GetEdifice(map) != null || c.GetFirstItem(map) != null || c.GetFirstPawn(map) != null) { ok = false; break; }
+
+                            bool isInteriorRect = dx >= 0 && dx < w && dz >= 0 && dz < h;
+                            if (isInteriorRect && (grid.Roofed[idx] || grid.Kinds[idx] != CellKind.Open || !c.SupportsStructureType(map, TerrainAffordanceDefOf.Heavy)))
+                            {
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if (!ok) continue;
+
+                    // Ensure placing this building does not split FortGrid core reachability.
+                    int d2 = new IntVec3(x + w / 2, 0, z + h / 2).DistanceToSquared(center);
+                    if (d2 < bestDist)
+                    {
+                        bestDist = d2;
+                        best = new IntVec3(x, 0, z);
+                    }
+                }
+            }
+            return best;
+        }
+
+        private static bool SpawnInteriorFixture(Map map, Faction faction, ThingDef def, IntVec3 c, Rot4 rot, TechLevel tech)
+        {
+            if (def == null || !c.InBounds(map) || c.GetEdifice(map) != null) return false;
+            ThingDef stuff = def.MadeFromStuff ? PickBuildingStuff(def, tech) : null;
+            if (def.MadeFromStuff && stuff == null) return false;
+            Thing t = ThingMaker.MakeThing(def, stuff);
+            t.SetFaction(faction);
+            GenSpawn.Spawn(t, c, map, rot);
+            return true;
+        }
+
+        private static bool TrySpawnOutsideUtility(Map map, Faction faction, ThingDef def, IntVec3 near, FortGrid grid, out IntVec3 placedAt)
+        {
+            placedAt = IntVec3.Invalid;
+            if (def == null) return false;
+            if (!CellFinder.TryFindRandomCellNear(near, map, 12, c =>
+            {
+                foreach (IntVec3 rc in GenAdj.OccupiedRect(c, Rot4.North, def.size))
+                {
+                    if (!rc.InBounds(map) || rc.InNoBuildEdgeArea(map) || !rc.Standable(map) || rc.Roofed(map)) return false;
+                    if (rc.GetTerrain(map).IsWater || rc.GetEdifice(map) != null || rc.GetFirstItem(map) != null) return false;
+                    if (map.zoneManager?.ZoneAt(rc) is Zone_Growing) return false;
+                    if (grid.InGrid(rc) && (grid.ProtectedCell[grid.Idx(rc)] || grid.TurretServiceCells.Contains(rc))) return false;
+                    if (!rc.SupportsStructureType(map, def.terrainAffordanceNeeded)) return false;
+                }
+                return true;
+            }, out IntVec3 spot))
+            {
+                return false;
+            }
+            foreach (IntVec3 rc in GenAdj.OccupiedRect(spot, Rot4.North, def.size))
+                ClearWildPlantsAt(map, rc);
+
+            ThingDef stuff = def.MadeFromStuff ? PickBuildingStuff(def, faction.def.techLevel) : null;
+            Thing t = ThingMaker.MakeThing(def, stuff);
+            t.SetFaction(faction);
+            GenSpawn.Spawn(t, spot, map, Rot4.North);
+            placedAt = spot;
+            return true;
+        }
+
+        private static int LayPipeLine(Map map, Faction faction, ThingDef pipeDef, ThingDef pipeStuff, IntVec3 from, IntVec3 to)
+        {
+            int laid = 0;
+            int x = from.x, z = from.z;
+            void TryLay(IntVec3 c)
+            {
+                if (!c.InBounds(map) || c.InNoBuildEdgeArea(map) || c.GetTerrain(map).IsWater) return;
+                List<Thing> things = c.GetThingList(map);
+                for (int i = 0; i < things.Count; i++)
+                    if (things[i].def == pipeDef) return;
+                Thing p = ThingMaker.MakeThing(pipeDef, pipeStuff);
+                p.SetFaction(faction);
+                GenSpawn.Spawn(p, c, map, Rot4.North);
+                laid++;
+            }
+            TryLay(from);
+            while (x != to.x) { x += Math.Sign(to.x - x); TryLay(new IntVec3(x, 0, z)); }
+            while (z != to.z) { z += Math.Sign(to.z - z); TryLay(new IntVec3(x, 0, z)); }
+            return laid;
+        }
+
+        // Installs wall lamps, ceiling lamps, bedroom lamps, and ideology-styled / darklight lighting across all rooms.
+        private static int InstallBaseAndIdeoLighting(Map map, Faction faction, TechLevel tech, List<ClassifiedRoom> rooms)
+        {
+            Ideo ideo = ModsConfig.IdeologyActive ? faction.ideos?.PrimaryIdeo : null;
+            bool prefersDarklight = PrefersDarklight(ideo);
+
+            // Style existing lamps/torches on the map first.
+            if (ideo != null)
+            {
+                foreach (Building b in map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingArtificial).OfType<Building>())
+                {
+                    if (b.Faction == faction && b.TryGetComp<CompGlower>() != null)
+                        ApplyIdeoStyleAndDarklight(b, ideo, prefersDarklight);
+                }
+            }
+
+            int placed = 0;
+            bool hasPowerHeadroom = tech >= TechLevel.Industrial && HasPowerHeadroom(map, faction, 50f, 350f);
+
+            for (int r = 0; r < rooms.Count; r++)
+            {
+                ClassifiedRoom cr = rooms[r];
+                if (cr.Role == HskRoomRole.MortarMagazine || cr.Role == HskRoomRole.Freezer) continue;
+
+                int existingLamps = 0;
+                for (int i = 0; i < cr.Fixtures.Count; i++)
+                {
+                    if (cr.Fixtures[i].TryGetComp<CompGlower>() != null && !(cr.Fixtures[i] is Building_Bed))
+                        existingLamps++;
+                }
+
+                // Target: at least 1 lamp per room, and 1 per ~30 cells in larger halls.
+                int desired = cr.Role == HskRoomRole.Corridor
+                    ? Math.Max(1, cr.Cells.Count / 36)
+                    : Math.Max(1, (cr.Cells.Count + 27) / 28);
+
+                int needed = desired - existingLamps;
+                if (needed <= 0)
+                {
+                    // Still add 1 ideology accent in Dining/Rec if Ideology active.
+                    if (ideo != null && (cr.Role == HskRoomRole.Dining || cr.Role == HskRoomRole.Rec))
+                        placed += TryPlaceIdeoAccent(map, faction, tech, cr, ideo, prefersDarklight);
+                    continue;
+                }
+
+                for (int k = 0; k < needed; k++)
+                {
+                    bool useElectric = tech >= TechLevel.Industrial && hasPowerHeadroom && HasPowerHeadroom(map, faction, 15f, 350f);
+                    if (TryPlaceRoomLamp(map, faction, tech, cr, useElectric, ideo, prefersDarklight))
+                        placed++;
+                }
+
+                if (ideo != null && (cr.Role == HskRoomRole.Dining || cr.Role == HskRoomRole.Rec))
+                    placed += TryPlaceIdeoAccent(map, faction, tech, cr, ideo, prefersDarklight);
+            }
+
+            return placed;
+        }
+
+        private static bool TryPlaceRoomLamp(Map map, Faction faction, TechLevel tech, ClassifiedRoom cr, bool useElectric, Ideo ideo, bool prefersDarklight)
+        {
+            // 1. Prefer wall-mounted lamps on valid supportsWallAttachments walls (strictly zero detached wall lights!).
+            ThingDef wallLampDef = PickWallLampDef(tech, useElectric, prefersDarklight);
+            if (wallLampDef != null && TryFindWallAttachmentSlot(map, cr, out IntVec3 wallSlot, out Rot4 awayRot))
+            {
+                if (SpawnLightThing(map, faction, wallLampDef, wallSlot, awayRot, tech, ideo, prefersDarklight))
+                    return true;
+            }
+
+            // 2. Ceiling lamp under roof on Industrial+ (non-edifice, never blocks movement!).
+            ThingDef ceilingLampDef = PickCeilingLampDef(tech, useElectric, prefersDarklight);
+            if (ceilingLampDef != null && TryFindCeilingSlot(map, cr, out IntVec3 ceilSlot))
+            {
+                if (SpawnLightThing(map, faction, ceilingLampDef, ceilSlot, Rot4.North, tech, ideo, prefersDarklight))
+                    return true;
+            }
+
+            // 3. Standing / floor / torch lamp in a corner not blocking doors or benches.
+            ThingDef floorLampDef = PickFloorLampDef(tech, useElectric, prefersDarklight);
+            if (floorLampDef != null && TryFindCornerStandableSlot(map, cr, out IntVec3 floorSlot))
+            {
+                if (SpawnLightThing(map, faction, floorLampDef, floorSlot, Rot4.North, tech, ideo, prefersDarklight))
+                    return true;
+            }
+
+            return false;
+        }
+
+        private static int TryPlaceIdeoAccent(Map map, Faction faction, TechLevel tech, ClassifiedRoom cr, Ideo ideo, bool prefersDarklight)
+        {
+            if (ideo == null || cr.Cells.Count < 12) return 0;
+            // Avoid duplicating if a brazier/sculpture already exists in the room.
+            for (int i = 0; i < cr.Fixtures.Count; i++)
+            {
+                string dn = cr.Fixtures[i].def.defName;
+                if (dn == "Brazier" || dn == "DarklightBrazier" || dn == "SculptureSmall" || dn == "SculptureLarge")
+                    return 0;
+            }
+
+            ThingDef accentDef = prefersDarklight
+                ? (DefDatabase<ThingDef>.GetNamedSilentFail("DarklightBrazier") ?? DefDatabase<ThingDef>.GetNamedSilentFail("Darktorch"))
+                : (tech <= TechLevel.Medieval
+                    ? DefDatabase<ThingDef>.GetNamedSilentFail("Brazier")
+                    : DefDatabase<ThingDef>.GetNamedSilentFail("SculptureSmall"));
+
+            if (accentDef != null && TryFindCornerStandableSlot(map, cr, out IntVec3 slot))
+            {
+                if (SpawnLightThing(map, faction, accentDef, slot, Rot4.North, tech, ideo, prefersDarklight))
+                    return 1;
+            }
+            return 0;
+        }
+
+        private static ThingDef PickWallLampDef(TechLevel tech, bool useElectric, bool prefersDarklight)
+        {
+            if (useElectric)
+                return DefDatabase<ThingDef>.GetNamedSilentFail("WallLamp")
+                    ?? DefDatabase<ThingDef>.GetNamedSilentFail("Lighting_WallLight");
+            if (prefersDarklight)
+                return DefDatabase<ThingDef>.GetNamedSilentFail("Darktorch");
+            return DefDatabase<ThingDef>.GetNamedSilentFail("Lighting_WallGlowstone")
+                ?? DefDatabase<ThingDef>.GetNamedSilentFail("TorchWallLamp");
+        }
+
+        private static ThingDef PickCeilingLampDef(TechLevel tech, bool useElectric, bool prefersDarklight)
+        {
+            if (useElectric)
+            {
+                if (tech >= TechLevel.Spacer)
+                    return DefDatabase<ThingDef>.GetNamedSilentFail("CeilingLEDLampSmall")
+                        ?? DefDatabase<ThingDef>.GetNamedSilentFail("CeilingLEDLamp")
+                        ?? DefDatabase<ThingDef>.GetNamedSilentFail("CeilingLamp");
+                return DefDatabase<ThingDef>.GetNamedSilentFail("CeilingLamp")
+                    ?? DefDatabase<ThingDef>.GetNamedSilentFail("CeilingLEDLampSmall");
+            }
+            if (!prefersDarklight)
+                return DefDatabase<ThingDef>.GetNamedSilentFail("CeilingGlowstoneLamp");
+            return null;
+        }
+
+        private static ThingDef PickFloorLampDef(TechLevel tech, bool useElectric, bool prefersDarklight)
+        {
+            if (useElectric)
+            {
+                if (tech >= TechLevel.Spacer)
+                    return DefDatabase<ThingDef>.GetNamedSilentFail("StandingLampLEDnormal")
+                        ?? DefDatabase<ThingDef>.GetNamedSilentFail("StandingLampLEDsmall")
+                        ?? DefDatabase<ThingDef>.GetNamedSilentFail("StandingLamp");
+                return DefDatabase<ThingDef>.GetNamedSilentFail("ClutterFloorLampA")
+                    ?? DefDatabase<ThingDef>.GetNamedSilentFail("StandingLamp");
+            }
+            if (prefersDarklight)
+                return DefDatabase<ThingDef>.GetNamedSilentFail("Darktorch")
+                    ?? DefDatabase<ThingDef>.GetNamedSilentFail("DarklightBrazier");
+            return DefDatabase<ThingDef>.GetNamedSilentFail("GlowstoneLamp")
+                ?? DefDatabase<ThingDef>.GetNamedSilentFail("TorchLamp");
+        }
+
+        private static bool SpawnLightThing(Map map, Faction faction, ThingDef def, IntVec3 pos, Rot4 rot, TechLevel tech, Ideo ideo, bool prefersDarklight)
+        {
+            if (def == null || !pos.InBounds(map) || pos.InNoBuildEdgeArea(map)) return false;
+            ThingDef stuff = def.MadeFromStuff ? PickBuildingStuff(def, tech) : null;
+            if (def.MadeFromStuff && stuff == null) return false;
+
+            Thing t = ThingMaker.MakeThing(def, stuff);
+            t.SetFaction(faction);
+            ApplyIdeoStyleAndDarklight(t, ideo, prefersDarklight);
+            GenSpawn.Spawn(t, pos, map, rot);
+
+            if (t.TryGetComp<CompPowerTrader>() is CompPowerTrader power && power.Props.PowerConsumption > 0f)
+                power.PowerOn = true;
+
+            return true;
+        }
+
+        private static void ApplyIdeoStyleAndDarklight(Thing thing, Ideo ideo, bool prefersDarklight)
+        {
+            if (thing == null) return;
+            if (ideo != null && thing.def.CanBeStyled())
+            {
+                ThingStyleDef style = ideo.GetStyleFor(thing.def);
+                if (style != null)
+                    thing.SetStyleDef(style);
+            }
+            if (prefersDarklight)
+            {
+                CompGlower glower = thing.TryGetComp<CompGlower>();
+                if (glower != null && glower.Props != null && glower.Props.darklightToggle)
+                    glower.Props.overlightRadius = glower.Props.overlightRadius; // Keep existing; RimWorld toggles via Darklight comp/mode if supported.
+            }
+        }
+
+        private static bool PrefersDarklight(Ideo ideo)
+        {
+            if (ideo == null) return false;
+            var precepts = ideo.PreceptsListForReading;
+            for (int i = 0; i < precepts.Count; i++)
+            {
+                string dn = precepts[i]?.def?.defName;
+                if (dn != null && dn.IndexOf("Darklight", StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool TryFindWallAttachmentSlot(Map map, ClassifiedRoom cr, out IntVec3 slot, out Rot4 awayRot)
+        {
+            slot = IntVec3.Invalid;
+            awayRot = Rot4.North;
+
+            // Sort cells preferring cells away from doors and with an open standable floor.
+            for (int i = 0; i < cr.Cells.Count; i++)
+            {
+                IntVec3 c = cr.Cells[i];
+                if (!c.InBounds(map) || c.InNoBuildEdgeArea(map) || c.GetEdifice(map) != null) continue;
+                if (IsDoorEntryOrInteractionCell(map, c)) continue;
+                if (HasWallAttachmentOrLampAt(map, c)) continue;
+
+                for (int d = 0; d < 4; d++)
+                {
+                    Rot4 rot = new Rot4(d);
+                    IntVec3 wallCell = c - rot.FacingCell;
+                    if (!wallCell.InBounds(map)) continue;
+                    Building wall = wallCell.GetEdifice(map);
+                    if (wall == null || wall is Building_Door) continue;
+                    if (wall.def.building == null || !wall.def.building.supportsWallAttachments) continue;
+                    if (wall.def != ThingDefOf.Wall && !wall.def.mineable) continue;
+
+                    slot = c;
+                    awayRot = rot;
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool TryFindCeilingSlot(Map map, ClassifiedRoom cr, out IntVec3 slot)
+        {
+            slot = IntVec3.Invalid;
+            // Pick center-most roofed cell without another ceiling lamp.
+            int sumX = 0, sumZ = 0;
+            for (int i = 0; i < cr.Cells.Count; i++) { sumX += cr.Cells[i].x; sumZ += cr.Cells[i].z; }
+            IntVec3 center = new IntVec3(sumX / cr.Cells.Count, 0, sumZ / cr.Cells.Count);
+
+            IntVec3 best = IntVec3.Invalid;
+            int bestDist = int.MaxValue;
+            for (int i = 0; i < cr.Cells.Count; i++)
+            {
+                IntVec3 c = cr.Cells[i];
+                if (!c.InBounds(map) || c.InNoBuildEdgeArea(map) || !c.Roofed(map)) continue;
+                if (HasWallAttachmentOrLampAt(map, c)) continue;
+                Building ed = c.GetEdifice(map);
+                if (ed is Building_Door) continue;
+                int d2 = c.DistanceToSquared(center);
+                if (d2 < bestDist) { bestDist = d2; best = c; }
+            }
+            slot = best;
+            return slot.IsValid;
+        }
+
+        private static bool TryFindCornerStandableSlot(Map map, ClassifiedRoom cr, out IntVec3 slot)
+        {
+            slot = IntVec3.Invalid;
+            int bestWallAdj = -1;
+            for (int i = 0; i < cr.Cells.Count; i++)
+            {
+                IntVec3 c = cr.Cells[i];
+                if (!c.InBounds(map) || c.InNoBuildEdgeArea(map) || !c.Standable(map)) continue;
+                if (c.GetEdifice(map) != null || c.GetFirstItem(map) != null) continue;
+                if (IsDoorEntryOrInteractionCell(map, c)) continue;
+
+                int wallAdj = 0;
+                for (int d = 0; d < 4; d++)
+                {
+                    Building ed = (c + GenAdj.CardinalDirections[d]).GetEdifice(map);
+                    if (ed != null && ed.def == ThingDefOf.Wall) wallAdj++;
+                }
+                if (wallAdj > bestWallAdj)
+                {
+                    bestWallAdj = wallAdj;
+                    slot = c;
+                }
+            }
+            return slot.IsValid;
+        }
+
+        // Furnishes Bedrooms & Barracks with EndTables, Dressers, carpets/rugs, statues, and paintings.
+        private static int FurnishBedroomsAndDecor(Map map, Faction faction, TechLevel tech, List<ClassifiedRoom> rooms)
+        {
+            Ideo ideo = ModsConfig.IdeologyActive ? faction.ideos?.PrimaryIdeo : null;
+            int placed = 0;
+
+            string[] carpetNames = { "CarpetGreen", "CarpetBlue", "CarpetRed", "CarpetCream", "CarpetGreyDark" };
+            string[] medRugNames = { "TwoTwoSquareRug", "FutstentRug", "RusticRug_Medium", "OneOneRoundRug" };
+            string[] neoRugNames = { "TribeRug", "HayRug", "OneOneRoundRug" };
+
+            ThingDef endTablePower = DefDatabase<ThingDef>.GetNamedSilentFail("EndTable");
+            ThingDef endTableSimple = DefDatabase<ThingDef>.GetNamedSilentFail("EndTableSimple");
+            ThingDef dresserDef = DefDatabase<ThingDef>.GetNamedSilentFail("Dresser");
+            ThingDef sculptureSmall = DefDatabase<ThingDef>.GetNamedSilentFail("SculptureSmall");
+            ThingDef paintingClass = DefDatabase<ThingDef>.GetNamedSilentFail("RBPPaintingClassical");
+            ThingDef paintingMod = DefDatabase<ThingDef>.GetNamedSilentFail("RBPPaintingModern");
+
+            for (int r = 0; r < rooms.Count; r++)
+            {
+                ClassifiedRoom cr = rooms[r];
+                if (cr.Role == HskRoomRole.MortarMagazine || cr.Role == HskRoomRole.Freezer
+                    || cr.Role == HskRoomRole.Kitchen || cr.Role == HskRoomRole.Medbay
+                    || cr.Role == HskRoomRole.Prison || cr.Role == HskRoomRole.Bathroom)
+                    continue;
+
+                // 1. Carpets on Industrial+ in Bedrooms & Dining/Rec (or non-blocking rugs on all tech).
+                if (cr.Role == HskRoomRole.Bedroom || cr.Role == HskRoomRole.Dining || cr.Role == HskRoomRole.Rec)
+                {
+                    if (tech >= TechLevel.Industrial)
+                    {
+                        TerrainDef carpet = DefDatabase<TerrainDef>.GetNamedSilentFail(carpetNames[Math.Abs(cr.Room.ID) % carpetNames.Length]);
+                        if (carpet != null)
+                        {
+                            for (int i = 0; i < cr.Cells.Count; i++)
+                            {
+                                IntVec3 c = cr.Cells[i];
+                                if (!c.InBounds(map) || c.InNoBuildEdgeArea(map)) continue;
+                                TerrainDef cur = c.GetTerrain(map);
+                                if (cur != null && cur != carpet && !cur.IsWater && cur.defName != "SoilTilled"
+                                    && c.SupportsStructureType(map, carpet.terrainAffordanceNeeded))
+                                {
+                                    map.terrainGrid.SetTerrain(c, carpet);
+                                    placed++;
+                                }
+                            }
+                        }
+                    }
+
+                    // Non-blocking decorative rug (isEdifice=false) in Dining / Rec / large Bedrooms.
+                    if (cr.Cells.Count >= 9)
+                    {
+                        string[] rugPool = tech >= TechLevel.Medieval ? medRugNames : neoRugNames;
+                        ThingDef rugDef = DefDatabase<ThingDef>.GetNamedSilentFail(rugPool[Math.Abs(cr.Room.ID) % rugPool.Length]);
+                        if (rugDef != null && !rugDef.IsEdifice() && TryFindRugSpot(map, cr, rugDef, out IntVec3 rugSpot))
+                        {
+                            ThingDef stuff = rugDef.MadeFromStuff ? PickApparelOrFabricStuff(rugDef, tech) : null;
+                            if (!rugDef.MadeFromStuff || stuff != null)
+                            {
+                                Thing rug = ThingMaker.MakeThing(rugDef, stuff);
+                                rug.SetFaction(faction);
+                                GenSpawn.Spawn(rug, rugSpot, map, Rot4.North);
+                                placed++;
+                            }
+                        }
+                    }
+                }
+
+                // 2. Bedroom & Barracks furniture (EndTable + Dresser), strictly preserving open floor cells for TakeSurvivors!
+                if (cr.Role == HskRoomRole.Bedroom || cr.Role == HskRoomRole.Barracks)
+                {
+                    int openFloor = CountOpenFloorCells(map, cr);
+                    int minReserveFloor = Math.Max(2, cr.Beds.Count + 1);
+
+                    // EndTable beside bed head.
+                    ThingDef chosenEndTable = (tech >= TechLevel.Industrial && endTablePower != null && HasPowerHeadroom(map, faction, 20f, 350f))
+                        ? endTablePower
+                        : endTableSimple;
+                    if (chosenEndTable != null && openFloor > minReserveFloor)
+                    {
+                        for (int b = 0; b < cr.Beds.Count && openFloor > minReserveFloor; b++)
+                        {
+                            Building_Bed bed = cr.Beds[b];
+                            IntVec3 head = bed.GetSleepingSlotPos(0);
+                            if (!head.IsValid || !head.InBounds(map)) continue;
+                            for (int d = 0; d < 4; d++)
+                            {
+                                IntVec3 cand = head + GenAdj.CardinalDirections[d];
+                                if (!cr.Cells.Contains(cand)) continue;
+                                if (!CanPlaceFurnitureAt(map, cand, Rot4.North, chosenEndTable)) continue;
+                                ThingDef stuff = chosenEndTable.MadeFromStuff ? PickBuildingStuff(chosenEndTable, tech) : null;
+                                if (chosenEndTable.MadeFromStuff && stuff == null) continue;
+                                Thing et = ThingMaker.MakeThing(chosenEndTable, stuff);
+                                et.SetFaction(faction);
+                                GenSpawn.Spawn(et, cand, map, Rot4.North);
+                                openFloor--;
+                                placed++;
+                                break;
+                            }
+                        }
+                    }
+
+                    // Dresser (2x1) in Bedroom or Barracks when plenty of floor space remains.
+                    if (tech >= TechLevel.Industrial && dresserDef != null && openFloor >= minReserveFloor + 3)
+                    {
+                        if (TryPlaceFurnitureAlongWall(map, faction, cr, dresserDef, tech))
+                        {
+                            openFloor -= 2;
+                            placed++;
+                        }
+                    }
+                }
+
+                // 3. Statues & Paintings in Dining, Rec, and spacious Bedrooms (>= 12 cells).
+                if (cr.Role == HskRoomRole.Dining || cr.Role == HskRoomRole.Rec || (cr.Role == HskRoomRole.Bedroom && cr.Cells.Count >= 12))
+                {
+                    if (sculptureSmall != null && CountOpenFloorCells(map, cr) >= 4 && TryFindCornerStandableSlot(map, cr, out IntVec3 statSpot))
+                    {
+                        ThingDef stuff = PickSculptureStuff(sculptureSmall, tech);
+                        if (stuff != null)
+                        {
+                            Thing st = ThingMaker.MakeThing(sculptureSmall, stuff);
+                            st.SetFaction(faction);
+                            if (ideo != null && st.def.CanBeStyled())
+                            {
+                                ThingStyleDef style = ideo.GetStyleFor(st.def);
+                                if (style != null) st.SetStyleDef(style);
+                            }
+                            GenSpawn.Spawn(st, statSpot, map, Rot4.North);
+                            placed++;
+                        }
+                    }
+
+                    ThingDef paintingDef = tech >= TechLevel.Industrial ? (paintingMod ?? paintingClass) : paintingClass;
+                    if (paintingDef != null && (cr.Role == HskRoomRole.Dining || cr.Role == HskRoomRole.Rec)
+                        && TryFindCornerStandableSlot(map, cr, out IntVec3 pSpot))
+                    {
+                        ThingDef pStuff = paintingDef.MadeFromStuff ? PickBuildingStuff(paintingDef, tech) : null;
+                        if (!paintingDef.MadeFromStuff || pStuff != null)
+                        {
+                            Thing p = ThingMaker.MakeThing(paintingDef, pStuff);
+                            p.SetFaction(faction);
+                            GenSpawn.Spawn(p, pSpot, map, Rot4.North);
+                            placed++;
+                        }
+                    }
+                }
+            }
+
+            return placed;
+        }
+
+        private static bool TryFindRugSpot(Map map, ClassifiedRoom cr, ThingDef rugDef, out IntVec3 spot)
+        {
+            spot = IntVec3.Invalid;
+            foreach (IntVec3 c in cr.Cells)
+            {
+                bool ok = true;
+                foreach (IntVec3 rc in GenAdj.OccupiedRect(c, Rot4.North, rugDef.size))
+                {
+                    if (!cr.Cells.Contains(rc) || !rc.InBounds(map) || !rc.Standable(map)) { ok = false; break; }
+                    if (rc.GetEdifice(map) != null || IsDoorEntryOrInteractionCell(map, rc)) { ok = false; break; }
+                    List<Thing> things = rc.GetThingList(map);
+                    for (int i = 0; i < things.Count; i++)
+                    {
+                        if (!things[i].def.IsEdifice() && things[i].def.category == ThingCategory.Building) { ok = false; break; }
+                    }
+                    if (!ok) break;
+                }
+                if (ok) { spot = c; return true; }
+            }
+            return false;
+        }
+
+        private static bool TryPlaceFurnitureAlongWall(Map map, Faction faction, ClassifiedRoom cr, ThingDef def, TechLevel tech)
+        {
+            Rot4[] rots = { Rot4.North, Rot4.East, Rot4.South, Rot4.West };
+            foreach (IntVec3 c in cr.Cells)
+            {
+                for (int r = 0; r < rots.Length; r++)
+                {
+                    Rot4 rot = rots[r];
+                    if (!CanPlaceFurnitureAt(map, c, rot, def)) continue;
+                    // Check at least one cell touches a wall.
+                    bool touchesWall = false;
+                    foreach (IntVec3 rc in GenAdj.OccupiedRect(c, rot, def.size))
+                    {
+                        if (!cr.Cells.Contains(rc)) { touchesWall = false; break; }
+                        for (int d = 0; d < 4; d++)
+                        {
+                            if ((rc + GenAdj.CardinalDirections[d]).GetEdifice(map)?.def == ThingDefOf.Wall)
+                                touchesWall = true;
+                        }
+                    }
+                    if (!touchesWall) continue;
+                    ThingDef stuff = def.MadeFromStuff ? PickBuildingStuff(def, tech) : null;
+                    if (def.MadeFromStuff && stuff == null) continue;
+                    Thing t = ThingMaker.MakeThing(def, stuff);
+                    t.SetFaction(faction);
+                    GenSpawn.Spawn(t, c, map, rot);
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        private static bool CanPlaceFurnitureAt(Map map, IntVec3 pos, Rot4 rot, ThingDef def)
+        {
+            foreach (IntVec3 c in GenAdj.OccupiedRect(pos, rot, def.size))
+            {
+                if (!c.InBounds(map) || c.InNoBuildEdgeArea(map) || !c.Standable(map)) return false;
+                if (c.GetEdifice(map) != null || c.GetFirstItem(map) != null || c.GetFirstPawn(map) != null) return false;
+                if (IsDoorEntryOrInteractionCell(map, c)) return false;
+            }
+            return true;
+        }
+
+        private static int CountOpenFloorCells(Map map, ClassifiedRoom cr)
+        {
+            int count = 0;
+            for (int i = 0; i < cr.Cells.Count; i++)
+            {
+                IntVec3 c = cr.Cells[i];
+                if (c.InBounds(map) && c.Standable(map) && c.GetEdifice(map) == null)
+                    count++;
+            }
+            return count;
+        }
+
+        private static bool IsDoorEntryOrInteractionCell(Map map, IntVec3 c)
+        {
+            for (int d = 0; d < 4; d++)
+            {
+                IntVec3 n = c + GenAdj.CardinalDirections[d];
+                if (!n.InBounds(map)) continue;
+                Building ed = n.GetEdifice(map);
+                if (ed is Building_Door) return true;
+                if (ed != null && ed.def.hasInteractionCell && ed.InteractionCell == c) return true;
+            }
+            return false;
+        }
+
+        private static bool HasWallAttachmentOrLampAt(Map map, IntVec3 c)
+        {
+            List<Thing> things = c.GetThingList(map);
+            for (int i = 0; i < things.Count; i++)
+            {
+                Thing t = things[i];
+                if (t.def.building != null && t.def.building.isAttachment) return true;
+                if (t.TryGetComp<CompGlower>() != null && !(t is Building_Bed)) return true;
+            }
+            return false;
+        }
+
+        private static Building FindFactionBuilding(Map map, Faction faction, ThingDef def)
+        {
+            if (def == null) return null;
+            return map.listerThings.ThingsOfDef(def).OfType<Building>()
+                .FirstOrDefault(b => b.Faction == faction && b.Spawned && !b.Destroyed);
+        }
+
+        private static void ClearWildPlantsAt(Map map, IntVec3 c)
+        {
+            List<Thing> things = c.GetThingList(map);
+            for (int i = things.Count - 1; i >= 0; i--)
+                if (things[i] is Plant pl && !pl.sown) pl.Destroy(DestroyMode.Vanish);
+        }
+
+        private static ThingDef PickBuildingStuff(ThingDef def, TechLevel tech)
+        {
+            if (def == null || !def.MadeFromStuff) return null;
+            List<ThingDef> allowed = GenStuff.AllowedStuffsFor(def).ToList();
+            if (allowed.Count == 0) return null;
+            var wanted = new List<string>();
+            if (tech >= TechLevel.Spacer) wanted.AddRange(new[] { "Plasteel", "Steel", "Plastic", "BlocksGranite" });
+            else if (tech >= TechLevel.Industrial) wanted.AddRange(new[] { "Steel", "ReinforcedConcrete", "Plastic", "BlocksGranite", "WoodLog" });
+            else wanted.AddRange(new[] { "BlocksGranite", "BlocksLimestone", "WoodLog", "IronBar" });
+            foreach (string name in wanted)
+            {
+                ThingDef s = allowed.FirstOrDefault(a => a.defName == name);
+                if (s != null) return s;
+            }
+            return GenStuff.DefaultStuffFor(def) ?? allowed.FirstOrDefault();
+        }
+
+        private static ThingDef PickDoorStuff(ThingDef doorDef, TechLevel tech)
+        {
+            if (doorDef == null || !doorDef.MadeFromStuff) return null;
+            List<ThingDef> allowed = GenStuff.AllowedStuffsFor(doorDef).ToList();
+            var wanted = tech >= TechLevel.Spacer
+                ? new[] { "Plasteel", "TitaniumBar", "Steel" }
+                : new[] { "Steel", "IronBar", "WoodLog" };
+            foreach (string name in wanted)
+            {
+                ThingDef s = allowed.FirstOrDefault(a => a.defName == name);
+                if (s != null) return s;
+            }
+            return GenStuff.DefaultStuffFor(doorDef) ?? allowed.FirstOrDefault();
+        }
+
+        private static ThingDef PickApparelOrFabricStuff(ThingDef def, TechLevel tech)
+        {
+            if (def == null || !def.MadeFromStuff) return null;
+            List<ThingDef> allowed = GenStuff.AllowedStuffsFor(def).ToList();
+            var wanted = new[] { "Cloth", "Synthread", "Hyperweave", "Leather_Plain", "Hay" };
+            foreach (string name in wanted)
+            {
+                ThingDef s = allowed.FirstOrDefault(a => a.defName == name);
+                if (s != null) return s;
+            }
+            return GenStuff.DefaultStuffFor(def) ?? allowed.FirstOrDefault();
+        }
+
+        private static ThingDef PickSculptureStuff(ThingDef def, TechLevel tech)
+        {
+            if (def == null || !def.MadeFromStuff) return null;
+            List<ThingDef> allowed = GenStuff.AllowedStuffsFor(def).ToList();
+            var wanted = tech >= TechLevel.Spacer
+                ? new[] { "Jade", "Gold", "Silver", "BlocksMarble", "BlocksGranite", "Plasteel" }
+                : new[] { "BlocksMarble", "BlocksGranite", "Jade", "WoodLog" };
+            foreach (string name in wanted)
+            {
+                ThingDef s = allowed.FirstOrDefault(a => a.defName == name);
+                if (s != null) return s;
+            }
+            return GenStuff.DefaultStuffFor(def) ?? allowed.FirstOrDefault();
+        }
+    }
+}

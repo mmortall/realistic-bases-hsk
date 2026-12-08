@@ -27,7 +27,11 @@ namespace RealisticBases.Planning
         // Awake in the compound with native needs, no post and no rest.
         OffDuty,
         // A limited combat team assigned to respond to hostiles inside the compound.
-        InteriorResponder
+        InteriorResponder,
+        // Non-combatant worker who cooks, cleans, refuels, or hides indoors during assaults.
+        CivilianWorker,
+        // Bedridden patient staying in a medical bed.
+        SickPatient
     }
 
     public enum DefenderWeaponClass
@@ -106,7 +110,8 @@ namespace RealisticBases.Planning
             bool canOperateMortar, bool canSupport, bool needsFood, bool needsRest, bool needsTending,
             string previousPostId = null, GarrisonRole? previousRole = null, int lastAssignmentTick = int.MinValue,
             GridPoint? currentCell = null, bool hasSmokepop = false, bool canTend = true, float restLevel = 1f,
-            IEnumerable<string> reachablePostIds = null)
+            IEnumerable<string> reachablePostIds = null,
+            bool isDedicatedMedic = false, bool isCivilian = false, bool isBedriddenPatient = false)
         {
             if (id <= 0 || weaponRange < 0) throw new ArgumentOutOfRangeException();
             Id = id;
@@ -124,6 +129,9 @@ namespace RealisticBases.Planning
             HasSmokepop = hasSmokepop;
             CanTend = canTend;
             RestLevel = restLevel;
+            IsDedicatedMedic = isDedicatedMedic;
+            IsCivilian = isCivilian;
+            IsBedriddenPatient = isBedriddenPatient;
             this.reachablePostIds = reachablePostIds == null ? null : new HashSet<string>(reachablePostIds, StringComparer.Ordinal);
         }
 
@@ -144,6 +152,10 @@ namespace RealisticBases.Planning
         public GarrisonRole? PreviousRole { get; }
         public int LastAssignmentTick { get; }
         public GridPoint? CurrentCell { get; }
+        public bool IsDedicatedMedic { get; }
+        public bool IsCivilian { get; }
+        public bool IsBedriddenPatient { get; }
+        public bool IsCombatant => !IsCivilian && !IsBedriddenPatient;
         public bool NeedsRelief => NeedsFood || NeedsRest || NeedsTending;
 
         // A missing reachability snapshot leaves posts unrestricted. An empty
@@ -329,13 +341,35 @@ namespace RealisticBases.Planning
         // Count geometric options before staffing and weapon compatibility.
         public static bool HasViableOuterDefense(IReadOnlyCollection<DefenderCandidate> defenders,
             IEnumerable<DefensivePost> posts) => posts.Where(p => p.IsValid && !p.Inner && !p.Mortar &&
-                defenders.Any(d => d.CanReachPost(p.Id))).Take(2).Count() == 2;
+                defenders.Any(d => d.IsCombatant && d.CanReachPost(p.Id))).Take(2).Count() == 2;
 
         public static GarrisonPlan Assign(GarrisonSituation situation)
         {
             if (situation == null) throw new ArgumentNullException(nameof(situation));
             GarrisonState state = SelectState(situation);
             if (state == GarrisonState.Routine || state == GarrisonState.Watch) return AssignStandby(situation, state);
+
+            // Partition non-combatant residents first (SickPatients stay in Medbay; CivilianWorkers hide/cook indoors).
+            var nonCombatAssignments = new List<GarrisonAssignment>();
+            var combatants = new List<DefenderCandidate>();
+            foreach (DefenderCandidate d in situation.Defenders)
+            {
+                if (d.IsBedriddenPatient)
+                {
+                    nonCombatAssignments.Add(new GarrisonAssignment(d.Id, GarrisonRole.SickPatient, string.Empty,
+                        string.Empty, d.CurrentCell ?? situation.SupportCenter, situation.Tick, "bedridden_patient"));
+                }
+                else if (d.IsCivilian)
+                {
+                    nonCombatAssignments.Add(new GarrisonAssignment(d.Id, GarrisonRole.CivilianWorker, string.Empty,
+                        string.Empty, situation.SupportCenter, situation.Tick, "civilian_hide_during_assault"));
+                }
+                else
+                {
+                    combatants.Add(d);
+                }
+            }
+
             // Keep the exterior line primary, but staff the already-funded inner
             // gate positions before leaving additional defenders idle at one
             // support cell. Full fallback still abandons exterior posts.
@@ -345,9 +379,14 @@ namespace RealisticBases.Planning
 
             HashSet<string> occupied = new HashSet<string>(StringComparer.Ordinal);
             HashSet<int> relieved = ReliefCandidates(situation);
-            HashSet<int> routineSupport = new HashSet<int>(situation.CriticalSupportRequired &&
-                state != GarrisonState.InnerFallback && situation.Defenders.Count(d => !d.NeedsRelief) >= 4
-                ? SupportWorkers(situation) : Enumerable.Empty<int>());
+            var dedicatedMedics = combatants.Where(d => d.IsDedicatedMedic && !relieved.Contains(d.Id)).Select(d => d.Id).ToList();
+            // Keep dedicated medics in Support during combat whenever at least 1 combat soldier remains.
+            bool keepMedicsAsSupport = dedicatedMedics.Count > 0 && combatants.Count > dedicatedMedics.Count;
+            HashSet<int> routineSupport = new HashSet<int>();
+            if (keepMedicsAsSupport)
+                foreach (int id in dedicatedMedics) routineSupport.Add(id);
+            else if (situation.CriticalSupportRequired && state != GarrisonState.InnerFallback && combatants.Count(d => !d.NeedsRelief) >= 4)
+                foreach (int id in SupportWorkers(situation)) routineSupport.Add(id);
             Dictionary<int, DefensivePost> crews = state == GarrisonState.InnerFallback
                 ? new Dictionary<int, DefensivePost>() : ReserveCrews(situation, validPosts, routineSupport);
             foreach (DefensivePost crewed in crews.Values) occupied.Add(crewed.Id);
@@ -399,8 +438,8 @@ namespace RealisticBases.Planning
                     held.Add(defender.Id, previous);
                     occupied.Add(previous.Id);
                 }
-            List<GarrisonAssignment> assignments = new List<GarrisonAssignment>();
-            foreach (DefenderCandidate defender in situation.Defenders)
+            List<GarrisonAssignment> assignments = new List<GarrisonAssignment>(nonCombatAssignments);
+            foreach (DefenderCandidate defender in combatants)
             {
                 if (interiorResponders.Contains(defender.Id))
                 {
@@ -510,20 +549,32 @@ namespace RealisticBases.Planning
             HashSet<string> occupied = new HashSet<string>(crews.Values.Select(p => p.Id), StringComparer.Ordinal);
             validPosts = validPosts.Where(p => !p.Mortar).ToList();
             List<GarrisonAssignment> assignments = new List<GarrisonAssignment>();
+            var activeStandby = new List<DefenderCandidate>();
+            foreach (DefenderCandidate d in situation.Defenders)
+            {
+                if (d.IsBedriddenPatient)
+                    assignments.Add(new GarrisonAssignment(d.Id, GarrisonRole.SickPatient, string.Empty,
+                        string.Empty, d.CurrentCell ?? situation.SupportCenter, situation.Tick, "bedridden_patient"));
+                else if (d.IsCivilian)
+                    assignments.Add(new GarrisonAssignment(d.Id, GarrisonRole.CivilianWorker, string.Empty,
+                        string.Empty, situation.SupportCenter, situation.Tick, "civilian_routine_work"));
+                else
+                    activeStandby.Add(d);
+            }
             foreach (KeyValuePair<int, DefensivePost> crew in crews)
-                assignments.Add(PostAssignment(situation.Defenders.Single(d => d.Id == crew.Key), crew.Value, state,
+                assignments.Add(PostAssignment(activeStandby.Single(d => d.Id == crew.Key), crew.Value, state,
                     situation.Tick, "funded_mortar_operator"));
 
             // The most rested watch. A watcher who needs no rest keeps the
             // duty; a sleeper leaves its bed only when SleeperHoldBand more
             // rested than the others, so a tired watcher goes to bed in its place.
-            int watchSize = WatchSize(state, situation.Defenders.Count);
+            int watchSize = WatchSize(state, activeStandby.Count);
             HashSet<int> watch = new HashSet<int>();
             // Support workers keep their duty while someone else can watch.
             HashSet<int> supportFirst = new HashSet<int>(SupportWorkers(situation, crews.Keys)
-                .Take(Math.Max(0, situation.Defenders.Count - crews.Count - watchSize)));
-            foreach (DefenderCandidate defender in situation.Defenders
-                .Where(d => !supportFirst.Contains(d.Id) && !crews.ContainsKey(d.Id))
+                .Take(Math.Max(0, activeStandby.Count - crews.Count - watchSize)));
+            foreach (DefenderCandidate defender in activeStandby
+                .Where(d => !supportFirst.Contains(d.Id) && !crews.ContainsKey(d.Id) && !d.IsDedicatedMedic)
                 .OrderBy(d => d.NeedsFood || d.NeedsTending)
                 .ThenBy(d => d.WeaponClass == DefenderWeaponClass.Melee)
                 .ThenByDescending(d => AwakeScore(d))
@@ -542,10 +593,12 @@ namespace RealisticBases.Planning
             }
 
             HashSet<int> support = new HashSet<int>(SupportWorkers(situation, crews.Keys.Concat(watch)));
+            foreach (DefenderCandidate medic in activeStandby.Where(d => d.IsDedicatedMedic && !crews.ContainsKey(d.Id) && !watch.Contains(d.Id)))
+                support.Add(medic.Id);
             foreach (int id in support)
                 assignments.Add(new GarrisonAssignment(id, GarrisonRole.Support, string.Empty, string.Empty,
                     situation.SupportCenter, situation.Tick, "routine_support"));
-            List<DefenderCandidate> offDuty = situation.Defenders.Where(d => !support.Contains(d.Id) &&
+            List<DefenderCandidate> offDuty = activeStandby.Where(d => !support.Contains(d.Id) &&
                 !crews.ContainsKey(d.Id) && !watch.Contains(d.Id)).ToList();
             HashSet<int> relieved = new HashSet<int>();
             if (situation.NeedsRouteSafe)
@@ -583,7 +636,7 @@ namespace RealisticBases.Planning
             (Sleeping(d) ? -SleeperHoldBand : 0f) + (Watching(d) && !d.NeedsRest ? 1f : 0f);
 
         private static IEnumerable<int> SupportWorkers(GarrisonSituation situation, IEnumerable<int> excluded = null) =>
-            situation.Defenders.Where(d => d.CanSupport && !d.NeedsRelief && !(excluded ?? Enumerable.Empty<int>()).Contains(d.Id))
+            situation.Defenders.Where(d => d.IsCombatant && d.CanSupport && !d.NeedsRelief && !(excluded ?? Enumerable.Empty<int>()).Contains(d.Id))
                 // A wounded resident needs a support worker who can tend.
                 .OrderBy(d => situation.Defenders.Any(w => w.NeedsTending) && !d.CanTend)
                 .ThenBy(d => d.PreviousRole == GarrisonRole.MortarOperator && d.CanOperateMortar)
@@ -606,7 +659,7 @@ namespace RealisticBases.Planning
                 // artillery. Losses release surplus guns rather than add pawns.
                 // A tired defender may crew a gun; under assault nobody sleeps,
                 // and in watch the rested crew first.
-                if (situation.Defenders.Count(d => !d.NeedsFood && !d.NeedsTending &&
+                if (situation.Defenders.Count(d => d.IsCombatant && !d.NeedsFood && !d.NeedsTending &&
                     !support.Contains(d.Id) && !crews.ContainsKey(d.Id)) <= (crews.Count == 0 ? 1 : 2)) break;
                 DefenderCandidate crew = situation.Defenders.Where(d => !support.Contains(d.Id) &&
                     !crews.ContainsKey(d.Id) && !d.NeedsFood && !d.NeedsTending && Compatible(d, mortarPost))

@@ -167,4 +167,41 @@
       </subNodes>
     </thinkNode>
   </DutyDef>
+
+  <!-- Non-combatant workers: cook, clean, refuel, repair in peace; stay sheltered indoors during assaults. -->
+  <DutyDef>
+    <defName>RB_P3_CivilianWorker</defName>
+    <alwaysShowWeapon>false</alwaysShowWeapon>
+    <thinkNode Class="ThinkNode_Priority">
+      <subNodes>
+        <li Class="RealisticBases.AI.ThinkNode_P5BoundedNeeds">
+          <subNodes>
+            <li Class="RealisticBases.AI.ThinkNode_P5AwakePostNeeds">
+              <subNodes><li Class="ThinkNode_Subtree"><treeDef>SatisfyBasicNeeds</treeDef></li></subNodes>
+            </li>
+          </subNodes>
+        </li>
+        <li Class="RealisticBases.AI.JobGiver_P3CivilianWorkOrHide" />
+        <li Class="RealisticBases.AI.JobGiver_P5BOffDutyWander" />
+      </subNodes>
+    </thinkNode>
+  </DutyDef>
+
+  <!-- Bedridden sick/injured patient staying in Medbay bed and eating when safe. -->
+  <DutyDef>
+    <defName>RB_P3_Patient</defName>
+    <alwaysShowWeapon>false</alwaysShowWeapon>
+    <thinkNode Class="ThinkNode_Priority">
+      <subNodes>
+        <li Class="RealisticBases.AI.JobGiver_P5PatientBedRest" />
+        <li Class="RealisticBases.AI.ThinkNode_P5BoundedNeeds">
+          <subNodes>
+            <li Class="RealisticBases.AI.ThinkNode_P5AwakePostNeeds">
+              <subNodes><li Class="ThinkNode_Subtree"><treeDef>SatisfyBasicNeeds</treeDef></li></subNodes>
+            </li>
+          </subNodes>
+        </li>
+      </subNodes>
+    </thinkNode>
+  </DutyDef>
 </Defs>

@@ -82,6 +82,8 @@ namespace RealisticBases.Core
         public static DutyDef RB_P3_InnerFallback;
         public static DutyDef RB_P3_OffDuty;
         public static DutyDef RB_P3_InteriorResponse;
+        public static DutyDef RB_P3_CivilianWorker;
+        public static DutyDef RB_P3_Patient;
 
         static RBDefOf()
         {

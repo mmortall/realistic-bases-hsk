@@ -193,6 +193,9 @@ namespace RealisticBases.AI
         private int initialBarrels;
         private int routineSupportWorkers = 1;
         private List<int> assignedPawnIds = new List<int>();
+        private List<int> medicPawnIds = new List<int>();
+        private List<int> workerPawnIds = new List<int>();
+        private List<int> patientPawnIds = new List<int>();
         private List<string> assignedPostIds = new List<string>();
         private List<IntVec3> assignedDestinations = new List<IntVec3>();
         private List<int> assignedRoles = new List<int>();
@@ -280,6 +283,40 @@ namespace RealisticBases.AI
         internal string P5AssignedRole(Pawn pawn) => AssignedRole(pawn).ToString();
         internal bool P5NeedsRelief(Pawn pawn) => AssignedRole(pawn) == GarrisonRole.NeedsRelief;
         internal bool P5OffDuty(Pawn pawn) => AssignedRole(pawn) == GarrisonRole.OffDuty;
+        internal bool P5IsPatient(Pawn pawn) => pawn != null && patientPawnIds.Contains(pawn.thingIDNumber);
+        internal bool P5IsCivilianOrPatient(Pawn pawn) => pawn != null &&
+            (AssignedRole(pawn) == GarrisonRole.CivilianWorker || AssignedRole(pawn) == GarrisonRole.SickPatient
+             || workerPawnIds.Contains(pawn.thingIDNumber) || patientPawnIds.Contains(pawn.thingIDNumber));
+        internal bool IsMedic(Pawn pawn) => pawn != null && medicPawnIds.Contains(pawn.thingIDNumber);
+        internal bool IsWorker(Pawn pawn) => pawn != null && workerPawnIds.Contains(pawn.thingIDNumber);
+        internal bool IsPatient(Pawn pawn) => pawn != null && patientPawnIds.Contains(pawn.thingIDNumber);
+
+        public void SetResidentArchetypes(IEnumerable<int> medics, IEnumerable<int> workers, IEnumerable<int> patients)
+        {
+            medicPawnIds = medics != null ? medics.Distinct().ToList() : new List<int>();
+            workerPawnIds = workers != null ? workers.Distinct().ToList() : new List<int>();
+            patientPawnIds = patients != null ? patients.Distinct().ToList() : new List<int>();
+        }
+
+        public void RegisterMedicineThing(Thing med)
+        {
+            if (med != null && !med.Destroyed && !ownedThings.Contains(med))
+                ownedThings.Add(med);
+        }
+
+        public void RegisterPatientPawn(Pawn patient)
+        {
+            if (patient == null || patient.Dead) return;
+            if (!defenders.Contains(patient)) defenders.Add(patient);
+            if (!patientPawnIds.Contains(patient.thingIDNumber)) patientPawnIds.Add(patient.thingIDNumber);
+            Lord lord = map?.lordManager?.lords?.FirstOrDefault(l => l.LordJob is LordJob_P3Garrison && l.faction == faction);
+            if (lord != null && !lord.ownedPawns.Contains(patient))
+                lord.AddPawn(patient);
+        }
+
+        private bool IsActiveHostile(Pawn p, bool requireStanding = false) =>
+            p != null && p.Faction != null && faction != null && p.HostileTo(faction) && !p.Dead &&
+            (!requireStanding || !p.Downed) && !p.IsPrisoner && p.HostFaction == null;
         internal bool P3InteriorResponder(Pawn pawn) => AssignedRole(pawn) == GarrisonRole.InteriorResponder;
         // Relieved defenders sleep only while no assault is on; a patient's
         // bed rest is separate (JobGiver_P5PatientBedRest).
@@ -604,6 +641,9 @@ namespace RealisticBases.AI
             Scribe_Values.Look(ref compoundEverPenetrated, "p3CompoundEverPenetrated", false);
             Scribe_Values.Look(ref interiorConceded, "p3InteriorConceded", false);
             Scribe_Values.Look(ref garrisonEverDefeated, "p3GarrisonEverDefeated", false);
+            Scribe_Collections.Look(ref medicPawnIds, "rbMedicPawnIds", LookMode.Value);
+            Scribe_Collections.Look(ref workerPawnIds, "rbWorkerPawnIds", LookMode.Value);
+            Scribe_Collections.Look(ref patientPawnIds, "rbPatientPawnIds", LookMode.Value);
             List<long> retryKeys = null;
             List<int> retryExpiries = null;
             if (Scribe.mode == LoadSaveMode.Saving)
@@ -622,6 +662,9 @@ namespace RealisticBases.AI
                 if (lastAssaultTick == int.MinValue && !Standby(currentState)) lastAssaultTick = GenTicks.TicksGame;
                 lastAssaultTrigger = lastAssaultTrigger ?? string.Empty;
                 sectorCandidate = sectorCandidate ?? string.Empty;
+                medicPawnIds = medicPawnIds ?? new List<int>();
+                workerPawnIds = workerPawnIds ?? new List<int>();
+                patientPawnIds = patientPawnIds ?? new List<int>();
                 if ((mortars == null || mortars.Count == 0) && mortar != null)
                 {
                     // Legacy saves retain their existing gun/post and stocks;
@@ -694,9 +737,8 @@ namespace RealisticBases.AI
                 UpgradeLegacyPerimeterPosts();
                 postInventoryNeedsUpgrade = false;
             }
-            bool threat = map.mapPawns.AllPawnsSpawned.Any(p => p.Faction != null && p.HostileTo(faction) && !p.Dead);
-            List<Pawn> enemies = map.mapPawns.AllPawnsSpawned.Where(p => p.Faction != null &&
-                p.HostileTo(faction) && !p.Dead && !p.Downed).ToList();
+            bool threat = map.mapPawns.AllPawnsSpawned.Any(p => IsActiveHostile(p));
+            List<Pawn> enemies = map.mapPawns.AllPawnsSpawned.Where(p => IsActiveHostile(p, requireStanding: true)).ToList();
             List<Pawn> interiorEnemies = enemies.Where(p => compoundRegionCells.Contains(p.Position)).ToList();
             fieldIntrusionNow = enemies.Any(p => fieldRegionCells.Contains(p.Position));
             compoundIntrusionNow = enemies.Any(p => compoundRegionCells.Contains(p.Position));
@@ -779,10 +821,9 @@ namespace RealisticBases.AI
             List<DefensivePost> posts = RuntimePosts();
             List<DefenderCandidate> candidates = active.Select(p => ToCandidate(p, posts)).ToList();
             bool outerViable = GarrisonDoctrine.HasViableOuterDefense(candidates, posts);
-            bool safeNeeds = !map.mapPawns.AllPawnsSpawned.Any(p => p.Faction != null && p.HostileTo(faction) &&
+            bool safeNeeds = !map.mapPawns.AllPawnsSpawned.Any(p => IsActiveHostile(p) &&
                 p.Position.InHorDistOf(supportCenter, 12f));
-            List<GridPoint> hostileCells = map.mapPawns.AllPawnsSpawned.Where(p => p.Faction != null &&
-                p.HostileTo(faction) && !p.Dead && !p.Downed)
+            List<GridPoint> hostileCells = map.mapPawns.AllPawnsSpawned.Where(p => IsActiveHostile(p, requireStanding: true))
                 .Select(p => new GridPoint(p.Position.x, p.Position.z)).ToList();
             HashSet<GridPoint> opaqueCells = RuntimeOpaqueCells();
             List<string> safeTransferPosts = posts.Where(p => p.IsValid && !p.Inner && !p.Mortar &&
@@ -830,7 +871,7 @@ namespace RealisticBases.AI
         public bool TargetAllowed(Pawn pawn, Thing target)
         {
             if (!Controls(pawn) || interiorConceded) return false;
-            bool hostilePawn = target is Pawn hostile && hostile.HostileTo(faction) && !hostile.Dead && !hostile.Downed;
+            bool hostilePawn = target is Pawn hostile && IsActiveHostile(hostile, requireStanding: true);
             if (hostilePawn && compoundRegionCells.Contains(target.Position))
                 return AssignedRole(pawn) == GarrisonRole.InteriorResponder;
             if (AssignedRole(pawn) == GarrisonRole.InteriorResponder)
@@ -935,8 +976,9 @@ namespace RealisticBases.AI
             return pawn.Position;
         }
 
-        private static float CombatWeight(Pawn pawn)
+        private float CombatWeight(Pawn pawn)
         {
+            if (IsWorker(pawn) || IsPatient(pawn)) return 0f;
             Verb verb = pawn.TryGetAttackVerb(null, !pawn.IsColonist);
             float weapon = verb == null ? 0.2f : verb.verbProps.IsMeleeAttack
                 ? 0.75f : 1f + Math.Min(48f, verb.EffectiveRange) / 100f;
@@ -994,6 +1036,9 @@ namespace RealisticBases.AI
                 Job tend = TryGiveTendJob(pawn, patient);
                 if (tend != null) return tend;
             }
+            // Dedicated medics focus on rescue/tending during active assaults instead of running out to turrets/hauling.
+            if (IsMedic(pawn) && !Standby(currentState))
+                return null;
             WorkGiver_Refuel refuel = DefDatabase<WorkGiverDef>.GetNamedSilentFail("Refuel")?.Worker as WorkGiver_Refuel;
             WorkGiver_Refuel rearm = DefDatabase<WorkGiverDef>.GetNamedSilentFail("RearmTurrets")?.Worker as WorkGiver_Refuel;
             foreach (Thing thing in ownedThings.Where(t => t != null && t.Spawned && t.TryGetComp<CompRefuelable>() != null)
@@ -1486,19 +1531,27 @@ namespace RealisticBases.AI
                 pawn.needs.rest.Resting && pawn.needs.rest.CurLevelPercentage < 0.95f);
             bool tend = pawn.health?.HasHediffsNeedingTend() ?? false;
             IntVec3 position = pawn.Position;
-            TraverseParms traverse = TraverseParms.For(pawn);
+            bool isMedic = IsMedic(pawn);
+            bool isWorker = IsWorker(pawn);
+            bool isPatient = IsPatient(pawn);
             var reachablePostIds = new List<string>();
-            foreach (DefensivePost post in posts)
+            if (!isWorker && !isPatient)
             {
-                if (post.IsValid && map.reachability.CanReach(position, ToCell(post.Cell), PathEndMode.OnCell, traverse))
-                    reachablePostIds.Add(post.Id);
-                else if (post.Id == previousPost)
-                    invalidPostRecoveries++;
+                TraverseParms traverse = TraverseParms.For(pawn);
+                foreach (DefensivePost post in posts)
+                {
+                    if (post.IsValid && map.reachability.CanReach(position, ToCell(post.Cell), PathEndMode.OnCell, traverse))
+                        reachablePostIds.Add(post.Id);
+                    else if (post.Id == previousPost)
+                        invalidPostRecoveries++;
+                }
             }
             return new DefenderCandidate(pawn.thingIDNumber, weaponClass, (int)Math.Round(range),
-                mortars.Any(GunAvailable) && weaponClass != DefenderWeaponClass.Melee, true, food, rest, tend,
-                previousPost, previousRole, previousTick, new GridPoint(position.x, position.z), SmokePack(pawn) != null,
-                !pawn.WorkTypeIsDisabled(WorkTypeDefOf.Doctor), pawn.needs?.rest?.CurLevelPercentage ?? 1f, reachablePostIds);
+                !isMedic && !isWorker && !isPatient && mortars.Any(GunAvailable) && weaponClass != DefenderWeaponClass.Melee,
+                true, food, rest, tend, previousPost, previousRole, previousTick, new GridPoint(position.x, position.z),
+                SmokePack(pawn) != null, !pawn.WorkTypeIsDisabled(WorkTypeDefOf.Doctor),
+                pawn.needs?.rest?.CurLevelPercentage ?? 1f, reachablePostIds,
+                isDedicatedMedic: isMedic, isCivilian: isWorker, isBedriddenPatient: isPatient);
         }
 
         private List<DefensivePost> RuntimePosts()
@@ -1564,8 +1617,9 @@ namespace RealisticBases.AI
                     (pawn.CurJobDef == JobDefOf.Wait_Combat || pawn.CurJobDef == JobDefOf.Wait ||
                         pawn.CurJobDef == JobDefOf.LayDown && !(pawn.CurJob.targetA.Thing is Building_Bed)))
                     pawn.jobs.EndCurrentJob(JobCondition.InterruptForced, startNewJob: false);
-                if (pawn.CurJobDef == JobDefOf.LayDown && !(assignment.Role == GarrisonRole.NeedsRelief &&
-                    (Standby(plan.State) || pawn.health.HasHediffsNeedingTend())))
+                bool keepSleeping = assignment.Role == GarrisonRole.CivilianWorker || assignment.Role == GarrisonRole.SickPatient
+                    || (assignment.Role == GarrisonRole.NeedsRelief && (Standby(plan.State) || pawn.health.HasHediffsNeedingTend()));
+                if (pawn.CurJobDef == JobDefOf.LayDown && !keepSleeping)
                     pawn.jobs.EndCurrentJob(JobCondition.InterruptForced, startNewJob: false);
                 if (pawn.CurJobDef == JobDefOf.ManTurret &&
                     (assignment.Role != GarrisonRole.MortarOperator || pawn.CurJob.targetA.Thing != GunForPost(assignment.PostId)))
@@ -1596,8 +1650,7 @@ namespace RealisticBases.AI
 
         private bool IncendiarySafe()
         {
-            List<Pawn> threats = map.mapPawns.AllPawnsSpawned.Where(p => p.Faction != null && faction != null &&
-                p.HostileTo(faction) && !p.Dead).ToList();
+            List<Pawn> threats = map.mapPawns.AllPawnsSpawned.Where(p => IsActiveHostile(p)).ToList();
             if (threats.Count == 0) return false;
             foreach (Pawn threat in threats)
             {
@@ -1616,7 +1669,61 @@ namespace RealisticBases.AI
             if (role == GarrisonRole.InnerFallback) return RBDefOf.RB_P3_InnerFallback;
             if (role == GarrisonRole.OffDuty) return RBDefOf.RB_P3_OffDuty;
             if (role == GarrisonRole.InteriorResponder) return RBDefOf.RB_P3_InteriorResponse;
+            if (role == GarrisonRole.CivilianWorker) return RBDefOf.RB_P3_CivilianWorker;
+            if (role == GarrisonRole.SickPatient) return RBDefOf.RB_P3_Patient;
             return RBDefOf.RB_P3_DefendPost;
+        }
+
+        public Job TryGiveCivilianJob(Pawn pawn)
+        {
+            if (!Controls(pawn)) return null;
+            bool threatNow = !Standby(currentState);
+            if (threatNow)
+            {
+                if (!OffDutyCellAllowed(pawn.Position) || !pawn.Position.Roofed(map))
+                {
+                    IntVec3 safe = OffDutyRoot(pawn);
+                    if (safe.IsValid && safe != pawn.Position && RouteAvoidingInteriorDanger(pawn, safe, 120))
+                        return JobMaker.MakeJob(JobDefOf.Goto, safe);
+                }
+                return null;
+            }
+
+            // Peaceful routine: cook, clean, refuel generators/stoves, repair, haul within safe bounds.
+            WorkTypeDef cookingWt = DefDatabase<WorkTypeDef>.GetNamedSilentFail("Cooking");
+            if (cookingWt == null || !pawn.WorkTypeIsDisabled(cookingWt))
+            {
+                WorkGiver_DoBill cook = DefDatabase<WorkGiverDef>.GetNamedSilentFail("DoBillsCook")?.Worker as WorkGiver_DoBill;
+                if (cook != null)
+                {
+                    foreach (Thing t in ownedThings.Where(x => x != null && x.Spawned && x.def.defName.IndexOf("Stove", StringComparison.OrdinalIgnoreCase) >= 0))
+                    {
+                        if (cook.HasJobOnThing(pawn, t))
+                        {
+                            Job j = cook.JobOnThing(pawn, t);
+                            if (SupportJobSafe(pawn, j)) return j;
+                        }
+                    }
+                }
+            }
+
+            WorkGiver_CleanFilth clean = DefDatabase<WorkGiverDef>.GetNamedSilentFail("CleanFilth")?.Worker as WorkGiver_CleanFilth;
+            if (clean != null && !pawn.WorkTypeIsDisabled(WorkTypeDefOf.Cleaning))
+            {
+                foreach (IntVec3 c in compoundRegionCells.Take(64))
+                {
+                    List<Thing> things = c.GetThingList(map);
+                    for (int i = 0; i < things.Count; i++)
+                    {
+                        if (things[i] is Filth f && clean.HasJobOnThing(pawn, f))
+                        {
+                            Job j = clean.JobOnThing(pawn, f);
+                            if (SupportJobSafe(pawn, j)) return j;
+                        }
+                    }
+                }
+            }
+            return null;
         }
 
         private void CancelUnsafeNoncombatJobs(IEnumerable<Pawn> active)
@@ -1658,7 +1765,7 @@ namespace RealisticBases.AI
 
         private string ThreatSector()
         {
-            Pawn threat = map.mapPawns.AllPawnsSpawned.Where(p => p.Faction != null && faction != null && p.HostileTo(faction) && !p.Dead)
+            Pawn threat = map.mapPawns.AllPawnsSpawned.Where(p => IsActiveHostile(p))
                 .OrderBy(p => p.Position.DistanceToSquared(supportCenter)).FirstOrDefault();
             if (threat == null) return "north";
             int dx = threat.Position.x - supportCenter.x;
@@ -1773,8 +1880,8 @@ namespace RealisticBases.AI
                     }
                 }
             }
-            var enemies = map.mapPawns.AllPawnsSpawned.Where(p => p.Faction != null && faction != null &&
-                p.HostileTo(faction) && !p.Dead && !p.Downed).Select(p => new GridPoint(p.Position.x, p.Position.z)).ToArray();
+            var enemies = map.mapPawns.AllPawnsSpawned.Where(p => IsActiveHostile(p, requireStanding: true))
+                .Select(p => new GridPoint(p.Position.x, p.Position.z)).ToArray();
             var detour = P3DefenderRoute.ServiceDetour(new GridPoint(pawn.Position.x, pawn.Position.z),
                 candidates.Select(c => new GridPoint(c.x, c.z)), c => ToCell(c).Standable(map),
                 (from, to) =>
@@ -1841,8 +1948,8 @@ namespace RealisticBases.AI
         private GridPoint? ResponseWaypoint(Pawn pawn, IntVec3 destination, IReadOnlyCollection<GridPoint> opaque, IntVec3? serviceGate = null)
         {
             IntVec3 gate = serviceGate ?? AssignedAccessGate(pawn);
-            var enemies = map.mapPawns.AllPawnsSpawned.Where(p => p.Faction != null && faction != null &&
-                p.HostileTo(faction) && !p.Dead && !p.Downed).Select(p => new GridPoint(p.Position.x, p.Position.z)).ToArray();
+            var enemies = map.mapPawns.AllPawnsSpawned.Where(p => IsActiveHostile(p, requireStanding: true))
+                .Select(p => new GridPoint(p.Position.x, p.Position.z)).ToArray();
             return P3DefenderRoute.NextWaypoint(new GridPoint(pawn.Position.x, pawn.Position.z),
                 new GridPoint(destination.x, destination.z), new GridPoint(supportCenter.x, supportCenter.z),
                 gate.IsValid ? new GridPoint(gate.x, gate.z) : (GridPoint?)null,
@@ -1872,8 +1979,7 @@ namespace RealisticBases.AI
                     new GridPoint[0], new GridPoint[0], new GridPoint[0]);
                 List<GridPoint> cells = path.NodesReversed.AsEnumerable().Reverse()
                     .Select(c => new GridPoint(c.x, c.z)).ToList();
-                List<GridPoint> enemies = map.mapPawns.AllPawnsSpawned.Where(p => p.Faction != null &&
-                    faction != null && p.HostileTo(faction) && !p.Dead && !p.Downed)
+                List<GridPoint> enemies = map.mapPawns.AllPawnsSpawned.Where(p => IsActiveHostile(p, requireStanding: true))
                     .Select(p => new GridPoint(p.Position.x, p.Position.z)).ToList();
                 return P3DefenderRoute.Audit(cells, defendedCells.Select(c => new GridPoint(c.x, c.z)).ToList(),
                     interiorCells.Select(c => new GridPoint(c.x, c.z)).ToList(), enemies, opaque,
@@ -1916,8 +2022,7 @@ namespace RealisticBases.AI
         private string ObserveThreatSector(bool hostileThreat)
         {
             if (perimeterCells.Count == 0) return ThreatSector();
-            List<GridPoint> enemies = map.mapPawns.AllPawnsSpawned.Where(p => p.Faction != null &&
-                faction != null && p.HostileTo(faction) && !p.Dead && !p.Downed)
+            List<GridPoint> enemies = map.mapPawns.AllPawnsSpawned.Where(p => IsActiveHostile(p, requireStanding: true))
                 .Select(p => new GridPoint(p.Position.x, p.Position.z)).ToList();
             for (int i = 0; i < perimeterCells.Count; i++)
             {
