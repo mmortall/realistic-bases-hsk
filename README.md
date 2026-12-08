@@ -1,21 +1,66 @@
-# Realistic Bases
+# Realistic Bases — Hardcore-SK + Combat Extended Edition
 
 A RimWorld 1.7 mod that generates terrain-aware, functioning hostile settlements: procedural layouts,
-defended garrisons with finite supplies, physical trade stock and trap-free defenses. The generator is on
-by default and can be turned off in the mod settings; it changes newly generated ordinary hostile
-settlements and supported quest sites only.
+defended garrisons with finite supplies, physical trade stock, and tech-appropriate fortifications.
+The generator is on by default and can be turned off in the mod settings; it changes newly generated
+ordinary hostile settlements and supported quest sites only.
 
-Status (2026-11-07): P0–P5 and P5B are complete for their scoped contracts, P5A is merged, and P6–P8
-are planned; see the [progress tracker](docs/progress.md). Baseline: RimWorld 1.7, Core without DLC.
-Multiplayer is a requirement; see the [Multiplayer audit](docs/multiplayer-audit.md).
+This repository (`mmortall/realistic-bases-hsk`, branch `main`) is a **single unified mod** combining
+upstream [Realistic Bases](https://github.com/RimWorld-mods-patches/realistic-bases) with built-in
+**Hardcore-SK (HSK) + Combat Extended (CE)** integration:
+- Tech-tiered defense pools (`Neolithic` → `Medieval` → `Industrial` → `Spacer` → `Ultra`) with CE/HSK
+  embrasures, turrets, artillery, barbed wire, and sealed pillbox bunkers with rear access doors.
+- Underground water piping and sprinklers for `Industrial+` settlement farms.
+- Garrison defenders equipped in faction- and tech-appropriate military gear, actively holding fortified
+  positions during combat.
+- Full mountain-carved and open-ground base layouts across all tech tiers.
+
+## Showcase
+
+### Live Combat & Fortifications
+
+| Ultra — Defenders Holding Sealed Embrasure Bunkers | Industrial — Pillbox & Perimeter Defense |
+| :---: | :---: |
+| ![Ultra bunker combat](docs/showcase/combat_ultra_bunker.jpg) | ![Industrial pillbox defense](docs/showcase/combat_industrial_mortar.jpg) |
+
+| Industrial — Turrets, Barbed Wire & Active Firefight | Ultra — Irrigated Farm (Underground Pipes) & Sealed Bunker |
+| :---: | :---: |
+| ![Industrial turrets combat](docs/showcase/combat_industrial_turrets.jpg) | ![Ultra irrigated farm and sealed bunker](docs/showcase/farm_ultra_irrigated.jpg) |
+
+### Mountain Bases (Full Top-Down Layouts)
+
+| Ultra | Spacer |
+| :---: | :---: |
+| ![Mountain Ultra base](docs/showcase/mountain_ultra.jpg) | ![Mountain Spacer base](docs/showcase/mountain_spacer.jpg) |
+
+| Industrial | Medieval |
+| :---: | :---: |
+| ![Mountain Industrial base](docs/showcase/mountain_industrial.jpg) | ![Mountain Medieval base](docs/showcase/mountain_medieval.jpg) |
+
+| Neolithic |
+| :---: |
+| ![Mountain Neolithic base](docs/showcase/mountain_neolithic.jpg) |
+
+### Flat / Open-Ground Bases (Full Top-Down Layouts)
+
+| Ultra | Spacer |
+| :---: | :---: |
+| ![Flat Ultra base](docs/showcase/flat_ultra.jpg) | ![Flat Spacer base](docs/showcase/flat_spacer.jpg) |
+
+| Industrial | Medieval |
+| :---: | :---: |
+| ![Flat Industrial base](docs/showcase/flat_industrial.jpg) | ![Flat Medieval base](docs/showcase/flat_medieval.jpg) |
 
 ## Install
 
-Download `RealisticBases-<version>.zip` from the
-[releases](https://github.com/RimWorld-mods-patches/realistic-bases/releases) (the rolling `main-latest`
-pre-release follows `main`) and extract it into RimWorld's `Mods` folder, so that the path is
-`Mods/RealisticBases/About/About.xml`. Requires [Harmony](https://steamcommunity.com/sharedfiles/filedetails/?id=2009463077),
-loaded before Realistic Bases.
+Clone or download this repository into RimWorld's `Mods` folder so that the path is
+`Mods/realistic-bases-hsk/About/About.xml` (precompiled `Assemblies/RealisticBases.dll` is included on
+`main`). Requires [Harmony](https://steamcommunity.com/sharedfiles/filedetails/?id=2009463077) loaded
+before Realistic Bases; for HSK + CE features, load after Core SK / Combat Extended.
+
+Upstream status (2026-11-07): P0–P5 and P5B are complete for their scoped contracts, P5A is merged, and
+P6–P8 are planned; see the [progress tracker](docs/progress.md) and
+[Multiplayer audit](docs/multiplayer-audit.md).
 
 ## Development
 
