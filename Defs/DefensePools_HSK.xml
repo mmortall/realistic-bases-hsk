@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Defs>
+	<RealisticBases.Api.DefensePoolDef>
+		<defName>RB_HSK_DefensePool_Industrial</defName>
+		<priority>10</priority>
+		<minStage>IndustrialEarly</minStage>
+		<maxStage>IndustrialLate</maxStage>
+		<turrets>
+			<li>Turret_Autocannon</li>
+			<li>NavalGunTurretGun</li>
+			<li>Turret_MiniTurret</li>
+		</turrets>
+		<mortars>
+			<li>Turret_Mortar</li>
+		</mortars>
+	</RealisticBases.Api.DefensePoolDef>
+
+	<RealisticBases.Api.DefensePoolDef>
+		<defName>RB_HSK_DefensePool_Spacer</defName>
+		<priority>20</priority>
+		<minStage>Spacer</minStage>
+		<maxStage>Spacer</maxStage>
+		<turrets>
+			<li>Turret_Blaster</li>
+			<li>Turret_Sniper</li>
+			<li>Turret_Autocannon</li>
+			<li>Turret_MiniTurret</li>
+		</turrets>
+		<mortars>
+			<li>HowitzerTurretGun</li>
+			<li>Turret_Mortar</li>
+		</mortars>
+	</RealisticBases.Api.DefensePoolDef>
+</Defs>

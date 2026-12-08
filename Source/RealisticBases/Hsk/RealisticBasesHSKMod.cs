@@ -1,0 +1,373 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using HarmonyLib;
+using RealisticBases.Api;
+using RimWorld;
+using RimWorld.Planet;
+using UnityEngine;
+using Verse;
+
+namespace RealisticBasesHSK
+{
+    [StaticConstructorOnStartup]
+    public static class RealisticBasesHSKBootstrap
+    {
+        internal static readonly HskCombatExtendedAmmoProvider AmmoProvider = new HskCombatExtendedAmmoProvider();
+
+        static RealisticBasesHSKBootstrap()
+        {
+            RealisticBasesApi.RegisterSizingProvider(new HskSizingProvider());
+            RealisticBasesApi.RegisterAmmoProvider(AmmoProvider);
+            RealisticBasesApi.RegisterPostSpawnHook(new HskPostSpawnHook());
+            Log.Message("[RealisticBasesHSK] Registered HSK sizing, Combat Extended ammo, and post-spawn hook.");
+        }
+    }
+
+    // HSK's SK.CompFueled generators scale output by internalTemp / operatingTemp, so a freshly spawned
+    // cold generator produces almost 0 W for hours. Warm fueled generators, apply HSK fortifications,
+    // and ensure all faction humanlike defenders have loaded CE ammo.
+    internal sealed class HskPostSpawnHook : ISettlementPostSpawnHook
+    {
+        public int Priority => 10;
+
+        public void OnSettlementGenerated(Map map, Settlement settlement, RealisticBases.Planning.SettlementTechStageLevel stage, bool usedProceduralLayout)
+        {
+            Faction faction = settlement?.Faction ?? map?.ParentFaction;
+            if (map == null || faction == null || faction.IsPlayer || !faction.def.humanlikeFaction) return;
+            if (map.generatorDef?.defName == "SettlementPlatform") return;
+            HskPostMapGenCleanup cleanupComp = map.GetComponent<HskPostMapGenCleanup>();
+            if (cleanupComp != null && cleanupComp.AppliedPostSpawn) return;
+            if (IsSettlementRevisit(settlement)) return;
+            if (cleanupComp != null) cleanupComp.AppliedPostSpawn = true;
+
+            int warmed = 0;
+            foreach (Building b in map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingArtificial).OfType<Building>())
+            {
+                if (b.Faction != faction) continue;
+                if (b.TryGetComp<CompPowerPlant>() == null) continue;
+                bool warmedAny = false;
+                foreach (CompRefuelable fuel in b.GetComps<CompRefuelable>())
+                {
+                    if (fuel == null) continue;
+                    Traverse t = Traverse.Create(fuel);
+                    float missing = fuel.GetFuelCountToFullyRefuel();
+                    if (missing > 0.01f)
+                    {
+                        // HSK SK.CompFueled requires RefuelWithThing(fuelDef, amount) so currentFuelDef is initialized;
+                        // calling base CompRefuelable.Refuel leaves currentFuelDef null and burns all fuel in ~17-33s.
+                        MethodInfo refuelWithThing = AccessTools.Method(fuel.GetType(), "RefuelWithThing", new[] { typeof(ThingDef), typeof(float) });
+                        ThingDef fuelDef = t.Property("CurrentFuelDef").PropertyExists()
+                            ? t.Property("CurrentFuelDef").GetValue<ThingDef>()
+                            : fuel.Props?.fuelFilter?.AnyAllowedDef;
+                        if (refuelWithThing != null && fuelDef != null)
+                            refuelWithThing.Invoke(fuel, new object[] { fuelDef, missing });
+                        else
+                            fuel.Refuel(missing);
+                    }
+                    if (t.Field("internalTemp").FieldExists() && t.Property("SKProps").GetValue() is object props)
+                    {
+                        Traverse op = Traverse.Create(props).Field("operatingTemp");
+                        if (op.FieldExists())
+                        {
+                            t.Field("internalTemp").SetValue(op.GetValue<float>());
+                            warmedAny = true;
+                        }
+                    }
+                }
+                if (warmedAny) warmed++;
+            }
+            if (warmed > 0)
+            {
+                map.powerNetManager.UpdatePowerNetsAndConnections_First();
+                Log.Message($"[RealisticBasesHSK] Warmed {warmed} fueled generator(s) on {settlement?.Label ?? "settlement"}.");
+            }
+            HskPostSpawnUpgrades.Apply(map, RealisticBasesHSKBootstrap.AmmoProvider);
+            if (settlement != null)
+            {
+                foreach (Pawn p in map.mapPawns.PawnsInFaction(faction))
+                {
+                    if (p != null && !p.Dead && p.RaceProps?.Humanlike == true)
+                        RealisticBasesHSKBootstrap.AmmoProvider.TrySupplyPawn(p, map, settlement);
+                }
+            }
+        }
+
+        private static bool IsSettlementRevisit(Settlement settlement)
+        {
+            if (settlement == null || Current.Game == null) return false;
+            Type worldStateType = AccessTools.TypeByName("RealisticBases.Persistence.P0WorldState");
+            if (worldStateType == null) return false;
+            object gameComp = Current.Game.GetComponent(worldStateType);
+            if (gameComp == null) return false;
+            MethodInfo findExisting = AccessTools.Method(worldStateType, "FindExisting");
+            if (findExisting == null) return false;
+            object state = findExisting.Invoke(gameComp, new object[] { settlement.ID });
+            if (state == null) return false;
+            FieldInfo genField = AccessTools.Field(state.GetType(), "generationCount");
+            return genField != null && genField.GetValue(state) is int count && count > 1;
+        }
+    }
+
+    // Runs after ALL GenSteps (including RimWorld 1.7 MutatorFinal at order 1600) so biome mutators
+    // cannot leave trees/bushes on top of already-built rooms, beds, solar panels, or turret firing lanes.
+    public sealed class HskPostMapGenCleanup : MapComponent
+    {
+        public bool AppliedPostSpawn;
+
+        public HskPostMapGenCleanup(Map map) : base(map) { }
+
+        public override void ExposeData()
+        {
+            base.ExposeData();
+            Scribe_Values.Look(ref AppliedPostSpawn, "appliedPostSpawn", false);
+        }
+
+        public override void MapGenerated()
+        {
+            base.MapGenerated();
+            if (!(map?.Parent is Settlement) || map.generatorDef?.defName == "SettlementPlatform") return;
+            Faction faction = map.ParentFaction;
+            if (faction == null || faction.IsPlayer || !faction.def.humanlikeFaction) return;
+            int cleared = HskPostSpawnUpgrades.ClearCompoundPlants(map, faction);
+            if (cleared > 0)
+                Log.Message($"[RealisticBasesHSK] Post-MapGenerated cleanup cleared {cleared} late-spawned plant(s) on {map.Parent?.Label ?? "settlement"}.");
+        }
+    }
+
+    // Scales settlement garrison upward with player threat points while preserving RB's lower bound
+    // and maximum room-packing cap (12), and scales equipment budget for HSK gear market values.
+    internal sealed class HskSizingProvider : ISettlementSizingProvider
+    {
+        public int Priority => 10;
+
+        public bool TrySize(SettlementSizingContext context, ref SettlementSizingOverride result)
+        {
+            if (context == null) return false;
+            bool changed = false;
+            int targetRes = context.DefaultResidents;
+            if (context.ThreatPoints > 0f)
+            {
+                // Neolithic lacks Shelf defs (floor-only stockpiles) and Medieval lacks powered compact workshops;
+                // cap pre-industrial settlements so layout search fits cleanly even on rugged HSK terrain.
+                int maxResidents = context.Stage <= RealisticBases.Planning.SettlementTechStageLevel.Neolithic ? 8
+                    : context.Stage == RealisticBases.Planning.SettlementTechStageLevel.Medieval ? 10 : 12;
+                int scaled = Mathf.Clamp(Mathf.RoundToInt(context.ThreatPoints / 250f), context.DefaultResidents, maxResidents);
+                if (scaled > context.DefaultResidents)
+                {
+                    result.Residents = scaled;
+                    targetRes = scaled;
+                    changed = true;
+                }
+            }
+            if (context.DefaultEquipmentBudget > 0 && context.DefaultResidents > 0)
+            {
+                float perResident = (float)context.DefaultEquipmentBudget / context.DefaultResidents;
+                result.EquipmentBudget = Mathf.RoundToInt(targetRes * perResident * 1.4f);
+                changed = true;
+            }
+            return changed;
+        }
+    }
+
+    // Supplies Combat Extended ammo (via cached CompAmmoUser reflection) to RB-spawned turrets, mortars, and defenders.
+    internal sealed class HskCombatExtendedAmmoProvider : ISettlementAmmoProvider
+    {
+        // CE's NPC reload search cap is 40 cells; keep turret reserve ammo within 36 cells so crews can always reload.
+        private const int MaxReserveDistanceSquared = 36 * 36;
+
+        private static Type cachedAmmoCompType;
+        private static PropertyInfo propUseAmmo;
+        private static PropertyInfo propCurrentAmmo;
+        private static PropertyInfo propProps;
+        private static PropertyInfo propMagSize;
+        private static PropertyInfo propCurMagCount;
+        private static MethodInfo methodResetAmmoCount;
+        private static FieldInfo fieldMagazineSize;
+        private static FieldInfo fieldAmmoSet;
+        private static FieldInfo fieldAmmoTypes;
+        private static FieldInfo fieldLinkAmmo;
+
+        public int Priority => 10;
+
+        public bool TrySupplyTurret(Thing turret, Map map, Settlement settlement,
+            IReadOnlyList<IntVec3> storageCells, Action<Thing> trackOwned)
+        {
+            if (turret == null || map == null) return false;
+            Thing gun = AccessTools.Property(turret.GetType(), "Gun")?.GetValue(turret) as Thing
+                ?? AccessTools.Field(turret.GetType(), "gun")?.GetValue(turret) as Thing;
+            ThingWithComps compHost = (gun as ThingWithComps) ?? (turret as ThingWithComps);
+            if (compHost == null) return false;
+
+            ThingComp ammoComp = FindCompAmmoUser(compHost);
+            if (ammoComp == null) return false;
+            EnsureAmmoReflection(ammoComp.GetType());
+            if (propUseAmmo?.GetValue(ammoComp) is bool useAmmo && !useAmmo) return false;
+
+            EnsureLoaded(ammoComp, out ThingDef ammoDef, out int magSize);
+            if (ammoDef == null) return true;
+
+            bool isMortar = turret.def?.building?.IsMortar == true;
+            int reserve = isMortar
+                ? 12
+                : (magSize <= 2
+                    ? Mathf.Clamp(magSize * 6, 4, 10)
+                    : Mathf.Clamp(magSize * 3, 20, Math.Max(20, ammoDef.stackLimit * 2)));
+            IntVec3 anchor = turret.InteractionCell.InBounds(map) ? turret.InteractionCell : turret.Position;
+            IntVec3 dropCell = PickDropCell(anchor, ammoDef, storageCells, map);
+            if (!dropCell.IsValid) return true;
+
+            int remaining = reserve;
+            while (remaining > 0)
+            {
+                int count = Math.Min(remaining, Math.Max(1, ammoDef.stackLimit));
+                Thing stack = ThingMaker.MakeThing(ammoDef);
+                stack.stackCount = count;
+                GenPlace.TryPlaceThing(stack, dropCell, map, ThingPlaceMode.Near, out Thing placed);
+                if (placed != null) trackOwned?.Invoke(placed);
+                remaining -= count;
+            }
+            return true;
+        }
+
+        public bool TrySupplyPawn(Pawn pawn, Map map, Settlement settlement)
+        {
+            ThingWithComps primary = pawn?.equipment?.Primary;
+            if (primary == null) return false;
+            ThingComp ammoComp = FindCompAmmoUser(primary);
+            if (ammoComp == null) return false;
+            EnsureAmmoReflection(ammoComp.GetType());
+            if (propUseAmmo?.GetValue(ammoComp) is bool useAmmo && !useAmmo) return false;
+
+            EnsureLoaded(ammoComp, out ThingDef ammoDef, out int magSize);
+            if (ammoDef == null || pawn.inventory?.innerContainer == null) return true;
+
+            int existing = pawn.inventory.innerContainer.TotalStackCountOfDef(ammoDef);
+            int target = Mathf.Clamp(magSize * 2, 10, Math.Max(10, ammoDef.stackLimit));
+            int needed = target - existing;
+            if (needed <= 0) return true;
+
+            Thing stack = ThingMaker.MakeThing(ammoDef);
+            stack.stackCount = Math.Min(needed, Math.Max(1, ammoDef.stackLimit));
+            bool added = pawn.inventory.innerContainer.TryAdd(stack);
+            if ((!added || stack.ParentHolder != pawn.inventory.innerContainer) && !stack.Destroyed)
+                stack.Destroy();
+            return true;
+        }
+
+        private static ThingComp FindCompAmmoUser(ThingWithComps thing)
+        {
+            if (thing?.AllComps == null) return null;
+            for (int i = 0; i < thing.AllComps.Count; i++)
+            {
+                ThingComp c = thing.AllComps[i];
+                if (c != null && c.GetType().Name == "CompAmmoUser") return c;
+            }
+            return null;
+        }
+
+        private static void EnsureAmmoReflection(Type t)
+        {
+            if (cachedAmmoCompType == t) return;
+            cachedAmmoCompType = t;
+            propUseAmmo = AccessTools.Property(t, "UseAmmo");
+            propCurrentAmmo = AccessTools.Property(t, "CurrentAmmo");
+            propProps = AccessTools.Property(t, "Props");
+            propMagSize = AccessTools.Property(t, "MagSize");
+            propCurMagCount = AccessTools.Property(t, "CurMagCount");
+            methodResetAmmoCount = AccessTools.GetDeclaredMethods(t)
+                .FirstOrDefault(m => m.Name == "ResetAmmoCount" && m.GetParameters().Length == 1);
+            fieldMagazineSize = null;
+            fieldAmmoSet = null;
+            fieldAmmoTypes = null;
+            fieldLinkAmmo = null;
+        }
+
+        private static void EnsureLoaded(ThingComp ammoComp, out ThingDef ammoDef, out int magSize)
+        {
+            ammoDef = propCurrentAmmo?.GetValue(ammoComp) as ThingDef;
+            if (ammoDef == null)
+            {
+                object props = propProps?.GetValue(ammoComp) ?? ammoComp.props;
+                if (props != null)
+                {
+                    if (fieldAmmoSet == null) fieldAmmoSet = AccessTools.Field(props.GetType(), "ammoSet");
+                    object ammoSet = fieldAmmoSet?.GetValue(props);
+                    if (ammoSet != null)
+                    {
+                        if (fieldAmmoTypes == null) fieldAmmoTypes = AccessTools.Field(ammoSet.GetType(), "ammoTypes");
+                        if (fieldAmmoTypes?.GetValue(ammoSet) is IEnumerable types)
+                        {
+                            foreach (object link in types)
+                            {
+                                if (link == null) continue;
+                                if (fieldLinkAmmo == null) fieldLinkAmmo = AccessTools.Field(link.GetType(), "ammo");
+                                ammoDef = fieldLinkAmmo?.GetValue(link) as ThingDef;
+                                if (ammoDef != null) break;
+                            }
+                        }
+                    }
+                }
+            }
+
+            object magObj = propMagSize?.GetValue(ammoComp);
+            if (magObj == null && ammoComp.props != null)
+            {
+                if (fieldMagazineSize == null) fieldMagazineSize = AccessTools.Field(ammoComp.props.GetType(), "magazineSize");
+                magObj = fieldMagazineSize?.GetValue(ammoComp.props);
+            }
+            magSize = magObj is int m && m > 0 ? m : 20;
+
+            int cur = propCurMagCount?.GetValue(ammoComp) is int c ? c : 0;
+            if (cur <= 0)
+            {
+                // CE's ResetAmmoCount(AmmoDef newAmmo = null) takes AmmoDef (subclass of ThingDef).
+                if (methodResetAmmoCount != null)
+                {
+                    ParameterInfo p0 = methodResetAmmoCount.GetParameters()[0];
+                    object arg = ammoDef != null && p0.ParameterType.IsInstanceOfType(ammoDef) ? (object)ammoDef : null;
+                    methodResetAmmoCount.Invoke(ammoComp, new[] { arg });
+                }
+                else
+                {
+                    propCurrentAmmo?.SetValue(ammoComp, ammoDef);
+                    propCurMagCount?.SetValue(ammoComp, magSize);
+                }
+                if (propCurMagCount?.GetValue(ammoComp) is int after && after <= 0 && ammoDef != null)
+                {
+                    propCurrentAmmo?.SetValue(ammoComp, ammoDef);
+                    propCurMagCount?.SetValue(ammoComp, magSize);
+                }
+                if (ammoDef == null)
+                    ammoDef = propCurrentAmmo?.GetValue(ammoComp) as ThingDef;
+            }
+        }
+
+        private static IntVec3 PickDropCell(IntVec3 near, ThingDef ammoDef, IReadOnlyList<IntVec3> storageCells, Map map)
+        {
+            if (storageCells != null && storageCells.Count > 0)
+            {
+                IntVec3 best = IntVec3.Invalid;
+                int bestDist = MaxReserveDistanceSquared + 1;
+                for (int i = 0; i < storageCells.Count; i++)
+                {
+                    IntVec3 c = storageCells[i];
+                    if (!c.InBounds(map)) continue;
+                    int d2 = c.DistanceToSquared(near);
+                    if (d2 >= bestDist) continue;
+                    Building_Storage shelf = c.GetEdifice(map) as Building_Storage;
+                    bool ok = shelf != null
+                        ? c.Walkable(map) && (ammoDef == null || shelf.GetStoreSettings().AllowedToAccept(ammoDef))
+                        : c.Standable(map) && c.GetEdifice(map) == null;
+                    if (!ok) continue;
+                    bestDist = d2;
+                    best = c;
+                }
+                if (best.IsValid) return best;
+            }
+            return near.InBounds(map) ? near : IntVec3.Invalid;
+        }
+    }
+}
