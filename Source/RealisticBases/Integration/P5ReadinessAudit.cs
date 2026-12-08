@@ -62,7 +62,7 @@ namespace RealisticBases.Integration
                             P5Readiness.MortarShotsPerGunPerHour, fuelPerProjectile, fuel.Fuel));
                 }
                 else if (fuel != null && fuel.Props.FuelMultiplierCurrentDifficulty > 0 &&
-                    fuelPerProjectile > 0)
+                    fuel.Props.fuelFilter?.AnyAllowedDef != null && fuelPerProjectile > 0)
                     duties.Add(new P5GunDuty(gun.ThingID, fuel.Props.fuelFilter.AnyAllowedDef.defName,
                         P5Readiness.DirectFireShotsPerGunPerHour,
                         fuelPerProjectile / fuel.Props.FuelMultiplierCurrentDifficulty,
@@ -112,7 +112,7 @@ namespace RealisticBases.Integration
                     " looseRequired=" + F(input.LooseDemand) + " looseAvailable=" + F(input.LooseAvailable));
             var fueledGenerators = owned.Where(t => t.Spawned && t.TryGetComp<CompPowerPlant>() != null)
                 .Select(t => new { thing = t, fuel = t.TryGetComp<CompRefuelable>() })
-                .Where(x => x.fuel != null && x.fuel.Props.FuelMultiplierCurrentDifficulty > 0).ToList();
+                .Where(x => x.fuel != null && x.fuel.Props.FuelMultiplierCurrentDifficulty > 0 && x.fuel.Props.fuelFilter?.AnyAllowedDef != null).ToList();
             bool fuelHorizonCovered = true;
             Dictionary<string, double> fuelHorizonNeed = new Dictionary<string, double>(StringComparer.Ordinal);
             Dictionary<string, double> fuelHorizonAvailable = new Dictionary<string, double>(StringComparer.Ordinal);
@@ -143,7 +143,7 @@ namespace RealisticBases.Integration
                             x.fuel.Props.FuelMultiplierCurrentDifficulty))));
             }
             foreach (var group in owned.Where(t => t.Spawned && !(t is Building_Turret)).Select(t => new { thing = t,
-                fuel = t.TryGetComp<CompRefuelable>() }).Where(x => x.fuel != null && x.fuel.Props.FuelMultiplierCurrentDifficulty > 0)
+                fuel = t.TryGetComp<CompRefuelable>() }).Where(x => x.fuel != null && x.fuel.Props.FuelMultiplierCurrentDifficulty > 0 && x.fuel.Props.fuelFilter?.AnyAllowedDef != null)
                 .GroupBy(x => x.fuel.Props.fuelFilter.AnyAllowedDef.defName))
             {
                 double loaded = group.Sum(x => x.fuel.Fuel / x.fuel.Props.FuelMultiplierCurrentDifficulty);

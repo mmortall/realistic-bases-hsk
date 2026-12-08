@@ -1013,7 +1013,8 @@ namespace RealisticBases.AI
                     if (SupportJobSafe(pawn, native)) return native;
                 }
             }
-            WorkGiver_Scanner ceReload = (DefDatabase<WorkGiverDef>.GetNamedSilentFail("ReloadTurret")
+            WorkGiver_Scanner ceReload = (DefDatabase<WorkGiverDef>.GetNamedSilentFail("ReloadTurrets")
+                ?? DefDatabase<WorkGiverDef>.GetNamedSilentFail("ReloadTurret")
                 ?? DefDatabase<WorkGiverDef>.GetNamedSilentFail("CE_ReloadTurret"))?.Worker as WorkGiver_Scanner;
             if (ceReload != null)
             {
@@ -1513,7 +1514,7 @@ namespace RealisticBases.AI
                 Thing gun = GunForPost(postIds[i]);
                 IntVec3 cell = mortarPost && gun != null && gun.Spawned ? gun.InteractionCell : postCells[i];
                 bool cover = mortarPost || melee || ownedThings.Any(t => t != null && t.Spawned &&
-                    (t.def.defName == "Sandbags" || t.def.defName == "Barricade") && t.Position.AdjacentTo8WayOrInside(cell));
+                    (t.def.defName == "Sandbags" || t.def.defName == "Barricade" || t.def.defName == "CE_Embrasure") && t.Position.AdjacentTo8WayOrInside(cell));
                 bool usable = cell.InBounds(map) && cell.Standable(map) && cell.GetEdifice(map) == null &&
                     cover && (!mortarPost || GunAvailable(gun));
                 string[] sectors = postSectors[i].Split('|');
@@ -1896,7 +1897,7 @@ namespace RealisticBases.AI
         // or a hostile came within the alarm range of the perimeter.
         private string AssaultTrigger(List<Pawn> residents, List<Pawn> enemies, int now)
         {
-            if (mortars.Concat(ownedThings).OfType<Building_TurretGun>().Any(g => g.Spawned &&
+            if (mortars.Concat(ownedThings).OfType<Building_Turret>().Any(g => g.Spawned &&
                     g.AttackVerb != null && g.AttackVerb.LastShotTick > 0 &&
                     now - g.AttackVerb.LastShotTick < AssaultSignalTicks) ||
                 residents.Any(p => p.mindState != null && p.mindState.lastAttackTargetTick > 0 &&
