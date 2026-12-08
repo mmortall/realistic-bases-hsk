@@ -105,12 +105,13 @@ internal static partial class Program
             d.DefName != "DiningChair" && d.DefName != "Stool").ToList();
         TechCatalog noShelf = new TechCatalog("hsk-neolithic-no-shelf", defs, CoreCatalog.Research);
         SettlementTechStage stage = TechStageModel.Create(SettlementTechStageLevel.Neolithic);
-        LayoutRequirements req = new LayoutRequirements(8, Tribal, HousingStandard.Barracks, Temperate, 0, 0, 0, stage: stage);
+        LayoutRequirements req = new LayoutRequirements(8, Tribal, HousingStandard.Barracks, Temperate, 0, 0, 0,
+            stage: stage, stockpileRoomCapacityTarget: 72);
         LayoutEquipment eq = LayoutEquipment.Resolve(req, noShelf, LayoutLocalResources.Default, 1, 1);
         LayoutDemandSet demand = LayoutDemandModel.Derive(req, eq.Kit, 1);
         True(demand.Rejections.Count == 0, "neolithic without table/seat/shelf derives cleanly");
         True(!demand.Rooms.Any(r => r.Kind == LayoutRoomKind.Dining), "dining skipped when table and seat unresolved");
-        True(demand.Rooms.Count(r => r.Kind == LayoutRoomKind.Pantry) >= 2, "large floor-only pantry splits into smaller rooms");
-        True(demand.Rooms.Count(r => r.Kind == LayoutRoomKind.Storage) >= 2, "large floor-only storage splits into smaller rooms");
+        True(demand.Rooms.Count(r => r.Kind == LayoutRoomKind.Pantry) >= 2, "large floor-only pantry splits even when StockpileRoomCapacityTarget is 72");
+        True(demand.Rooms.Count(r => r.Kind == LayoutRoomKind.Storage) >= 2, "large floor-only storage splits even when StockpileRoomCapacityTarget is 72");
     }
 }
