@@ -34,17 +34,19 @@ namespace RealisticBasesHSK
             int clearedPlants = ClearCompoundPlants(map, faction);
             int upgradedWalls = UpgradeWallsAndDoors(map, faction, tech);
             int pavedCells = PaveCompoundWalkways(map, faction, tech);
+            int irrigation = tech >= TechLevel.Industrial ? InstallFarmIrrigation(map, faction) : 0;
             int upgradedTurrets = UpgradeTurrets(map, settlement, faction, stage, ammoProvider);
             int embrasures = UpgradeEmbrasures(map, faction, tech, useEmbrasureDoctrine);
             int obstacles = PlaceObstacleBelt(map, faction, tech);
             int siege = tech == TechLevel.Medieval ? PlaceMedievalSiege(map, settlement, faction, ammoProvider) : 0;
+            int geared = EquipGarrisonMilitaryGear(map, faction, tech);
             int movedAnimals = EjectWildAnimals(map, faction);
 
-            if (clearedPlants + upgradedWalls + pavedCells + upgradedTurrets + embrasures + obstacles + siege + movedAnimals > 0)
+            if (clearedPlants + upgradedWalls + pavedCells + irrigation + upgradedTurrets + embrasures + obstacles + siege + geared + movedAnimals > 0)
             {
                 map.powerNetManager.UpdatePowerNetsAndConnections_First();
                 PowerAllTurrets(map, faction);
-                Log.Message($"[RealisticBasesHSK] Post-spawn on {settlement.Label} ({tech}, embrasuresDoctrine={useEmbrasureDoctrine}): clearedPlants={clearedPlants}, walls/doors={upgradedWalls}, paved/plowed={pavedCells}, turrets={upgradedTurrets}, embrasures/traps={embrasures}, obstacles={obstacles}, siege={siege}, movedAnimals={movedAnimals}");
+                Log.Message($"[RealisticBasesHSK] Post-spawn on {settlement.Label} ({tech}, embrasuresDoctrine={useEmbrasureDoctrine}): clearedPlants={clearedPlants}, walls/doors={upgradedWalls}, paved/plowed={pavedCells}, irrigation={irrigation}, turrets={upgradedTurrets}, embrasures/traps={embrasures}, obstacles={obstacles}, siege={siege}, geared={geared}, movedAnimals={movedAnimals}");
             }
         }
 
@@ -286,6 +288,137 @@ namespace RealisticBasesHSK
                 }
             }
             return paved;
+        }
+
+        // Installs Dubs Bad Hygiene farm irrigation (IrrigationSprinkler, WaterWellInlet, ElectricPump, WaterTowerS,
+        // and underground waterPipe plumbing) on Industrial+ settlement farms.
+        private static int InstallFarmIrrigation(Map map, Faction faction)
+        {
+            ThingDef sprinklerDef = DefDatabase<ThingDef>.GetNamedSilentFail("IrrigationSprinkler");
+            ThingDef pipeDef = DefDatabase<ThingDef>.GetNamedSilentFail("waterPipe");
+            if (sprinklerDef == null || pipeDef == null) return 0;
+
+            List<IntVec3> farmCells = map.listerThings.ThingsInGroup(ThingRequestGroup.Plant)
+                .OfType<Plant>().Where(p => p.sown).Select(p => p.Position).Distinct().ToList();
+            if (farmCells.Count < 16) return 0;
+
+            int minX = farmCells.Min(c => c.x);
+            int maxX = farmCells.Max(c => c.x);
+            int minZ = farmCells.Min(c => c.z);
+            int maxZ = farmCells.Max(c => c.z);
+            var farmSet = new HashSet<IntVec3>(farmCells);
+
+            // Place IrrigationSprinklers on a clean ~10-cell grid inside the farm.
+            var sprinklers = new List<IntVec3>();
+            int stepX = Math.Max(8, (maxX - minX + 1) / Math.Max(1, (maxX - minX + 10) / 10));
+            int stepZ = Math.Max(8, (maxZ - minZ + 1) / Math.Max(1, (maxZ - minZ + 10) / 10));
+            int startX = minX + Math.Min(4, (maxX - minX) / 2);
+            int startZ = minZ + Math.Min(4, (maxZ - minZ) / 2);
+
+            int placed = 0;
+            for (int x = startX; x <= maxX; x += stepX)
+            {
+                for (int z = startZ; z <= maxZ; z += stepZ)
+                {
+                    IntVec3 c = new IntVec3(x, 0, z);
+                    if (!farmSet.Contains(c) || !c.InBounds(map) || c.InNoBuildEdgeArea(map)) continue;
+                    if (c.GetEdifice(map) != null || c.GetTerrain(map).IsWater) continue;
+                    // Clear only the single crop plant directly under the sprinkler.
+                    List<Thing> things = c.GetThingList(map);
+                    for (int ti = things.Count - 1; ti >= 0; ti--)
+                        if (things[ti] is Plant pl) pl.Destroy(DestroyMode.Vanish);
+
+                    Thing sp = ThingMaker.MakeThing(sprinklerDef, sprinklerDef.MadeFromStuff ? StrongStuff(sprinklerDef, faction) : null);
+                    sp.SetFaction(faction);
+                    GenSpawn.Spawn(sp, c, map, Rot4.North);
+                    sprinklers.Add(c);
+                    placed++;
+                }
+            }
+            if (sprinklers.Count == 0) return 0;
+
+            // Place WaterWellInlet, ElectricPump, and WaterTowerS on open ground beside the farm.
+            var plumbingNodes = new List<IntVec3>(sprinklers);
+            IntVec3 farmEdge = new IntVec3((minX + maxX) / 2, 0, minZ - 2);
+            ThingDef wellDef = DefDatabase<ThingDef>.GetNamedSilentFail("WaterWellInlet");
+            ThingDef pumpDef = DefDatabase<ThingDef>.GetNamedSilentFail("ElectricPump");
+            ThingDef towerDef = DefDatabase<ThingDef>.GetNamedSilentFail("WaterTowerS");
+
+            if (TrySpawnPlumbingUtility(map, faction, wellDef, farmEdge, farmSet, out IntVec3 wellPos))
+            {
+                plumbingNodes.Add(wellPos);
+                placed++;
+                if (TrySpawnPlumbingUtility(map, faction, pumpDef, wellPos, farmSet, out IntVec3 pumpPos))
+                {
+                    plumbingNodes.Add(pumpPos);
+                    placed++;
+                }
+                if (TrySpawnPlumbingUtility(map, faction, towerDef, wellPos, farmSet, out IntVec3 towerPos))
+                {
+                    plumbingNodes.Add(towerPos);
+                    placed++;
+                }
+            }
+
+            // Connect all plumbing nodes with orthogonal underground waterPipe runs.
+            ThingDef pipeStuff = pipeDef.MadeFromStuff ? (DefDatabase<ThingDef>.GetNamedSilentFail("Steel") ?? StrongStuff(pipeDef, faction)) : null;
+            for (int i = 1; i < plumbingNodes.Count; i++)
+            {
+                placed += LayPipeLine(map, faction, pipeDef, pipeStuff, plumbingNodes[i - 1], plumbingNodes[i]);
+            }
+            return placed;
+        }
+
+        private static bool TrySpawnPlumbingUtility(Map map, Faction faction, ThingDef def, IntVec3 near, HashSet<IntVec3> farmSet, out IntVec3 placedAt)
+        {
+            placedAt = IntVec3.Invalid;
+            if (def == null) return false;
+            if (!CellFinder.TryFindRandomCellNear(near, map, 10, c =>
+            {
+                foreach (IntVec3 rc in GenAdj.OccupiedRect(c, Rot4.North, def.size))
+                {
+                    if (!rc.InBounds(map) || rc.InNoBuildEdgeArea(map) || !rc.Standable(map) || rc.Roofed(map)) return false;
+                    if (farmSet.Contains(rc) || rc.GetEdifice(map) != null || rc.GetTerrain(map).IsWater) return false;
+                    if (!rc.SupportsStructureType(map, def.terrainAffordanceNeeded)) return false;
+                }
+                return true;
+            }, out IntVec3 spot))
+            {
+                return false;
+            }
+            foreach (IntVec3 rc in GenAdj.OccupiedRect(spot, Rot4.North, def.size))
+            {
+                List<Thing> things = rc.GetThingList(map);
+                for (int ti = things.Count - 1; ti >= 0; ti--)
+                    if (things[ti] is Plant pl && !pl.sown) pl.Destroy(DestroyMode.Vanish);
+            }
+            ThingDef stuff = def.MadeFromStuff ? (DefDatabase<ThingDef>.GetNamedSilentFail("Steel") ?? StrongStuff(def, faction)) : null;
+            Thing t = ThingMaker.MakeThing(def, stuff);
+            t.SetFaction(faction);
+            GenSpawn.Spawn(t, spot, map, Rot4.North);
+            placedAt = spot;
+            return true;
+        }
+
+        private static int LayPipeLine(Map map, Faction faction, ThingDef pipeDef, ThingDef pipeStuff, IntVec3 from, IntVec3 to)
+        {
+            int laid = 0;
+            int x = from.x, z = from.z;
+            void TryLay(IntVec3 c)
+            {
+                if (!c.InBounds(map) || c.InNoBuildEdgeArea(map) || c.GetTerrain(map).IsWater) return;
+                List<Thing> things = c.GetThingList(map);
+                for (int i = 0; i < things.Count; i++)
+                    if (things[i].def == pipeDef) return;
+                Thing p = ThingMaker.MakeThing(pipeDef, pipeStuff);
+                p.SetFaction(faction);
+                GenSpawn.Spawn(p, c, map, Rot4.North);
+                laid++;
+            }
+            TryLay(from);
+            while (x != to.x) { x += Math.Sign(to.x - x); TryLay(new IntVec3(x, 0, z)); }
+            while (z != to.z) { z += Math.Sign(to.z - z); TryLay(new IntVec3(x, 0, z)); }
+            return laid;
         }
 
         private static int TryPavePathCell(Map map, IntVec3 c, TerrainDef terrain, HashSet<IntVec3> farmCells)
@@ -1343,6 +1476,103 @@ namespace RealisticBasesHSK
             IntVec3 interact = ThingUtility.InteractionCellWhenAt(def, spot, rot, map);
             return interact.InBounds(map) && interact.Standable(map) && !interact.Roofed(map)
                 && !interact.GetTerrain(map).IsWater && interact.GetEdifice(map) == null && interact.GetFirstPawn(map) == null;
+        }
+
+        // Equips faction humanlike defenders with tech-appropriate HSK military uniform, body armor, and helmet
+        // so garrisons wear cohesive military gear matching their settlement's tech level instead of civilian rags.
+        private static int EquipGarrisonMilitaryGear(Map map, Faction faction, TechLevel tech)
+        {
+            if (tech < TechLevel.Medieval) return 0;
+            string[] bodyDefs;
+            string[] armorDefs;
+            string[] helmetDefs;
+            string[] pantsDefs;
+            string[] bootsDefs;
+
+            if (tech >= TechLevel.Spacer)
+            {
+                bodyDefs = new[] { "Apparel_MarineBodysuit", "Apparel_MarineShirt" };
+                armorDefs = new[] { "Armor_PowerArmorLight", "Armor_PowerArmorMedium", "Armor_Commando", "Armor_CQC" };
+                helmetDefs = new[] { "Helmet_PowerArmorLight", "Helmet_CQC", "Helmet_Siege", "Helmet_Phase" };
+                pantsDefs = new[] { "Bottoms_Armored", "Bottoms_Combat" };
+                bootsDefs = new[] { "Boots_Combat" };
+            }
+            else if (tech >= TechLevel.Industrial)
+            {
+                bodyDefs = new[] { "Apparel_MarineShirt" };
+                armorDefs = new[] { "Armor_TacticalVest", "Armor_ColonialMarine" };
+                helmetDefs = new[] { "Helmet_Tactical", "Helmet_ColonialMarine", "Helmet_Security" };
+                pantsDefs = new[] { "Bottoms_Combat" };
+                bootsDefs = new[] { "Boots_Combat" };
+            }
+            else // Medieval
+            {
+                bodyDefs = new string[0];
+                armorDefs = new[] { "Armor_Brigandine", "Armor_Hauberk", "Armor_PlateVest" };
+                helmetDefs = new[] { "Helmet_Kettlehat", "Helmet_Bascinet", "Helmet_Nasal" };
+                pantsDefs = new string[0];
+                bootsDefs = new[] { "Boots_Plated" };
+            }
+
+            List<Pawn> defenders = map.mapPawns.PawnsInFaction(faction)
+                .Where(p => p != null && !p.Dead && p.RaceProps?.Humanlike == true && p.apparel != null)
+                .ToList();
+            int geared = 0;
+            for (int i = 0; i < defenders.Count; i++)
+            {
+                Pawn p = defenders[i];
+                bool added = false;
+                added |= TryWearFromPool(p, bodyDefs, i, tech);
+                added |= TryWearFromPool(p, pantsDefs, i, tech);
+                added |= TryWearFromPool(p, bootsDefs, i, tech);
+                added |= TryWearFromPool(p, armorDefs, i, tech);
+                added |= TryWearFromPool(p, helmetDefs, i, tech);
+                if (added) geared++;
+            }
+            return geared;
+        }
+
+        private static bool TryWearFromPool(Pawn pawn, string[] pool, int seed, TechLevel tech)
+        {
+            if (pool == null || pool.Length == 0) return false;
+            for (int k = 0; k < pool.Length; k++)
+            {
+                ThingDef def = DefDatabase<ThingDef>.GetNamedSilentFail(pool[(seed + k) % pool.Length]);
+                if (def == null || !def.IsApparel) continue;
+                ThingDef stuff = def.MadeFromStuff ? PickApparelStuff(def, tech) : null;
+                if (def.MadeFromStuff && stuff == null) continue;
+                if (!(ThingMaker.MakeThing(def, stuff) is Apparel ap)) continue;
+                if (!ap.PawnCanWear(pawn, true)) { ap.Destroy(); continue; }
+                // Replace conflicting lower-tier layers cleanly so military uniform/armor fits properly.
+                List<Apparel> worn = pawn.apparel.WornApparel;
+                for (int wi = worn.Count - 1; wi >= 0; wi--)
+                {
+                    if (!ApparelUtility.CanWearTogether(def, worn[wi].def, pawn.RaceProps.body))
+                        pawn.apparel.Remove(worn[wi]);
+                }
+                pawn.apparel.Wear(ap, dropReplacedApparel: false);
+                return true;
+            }
+            return false;
+        }
+
+        private static ThingDef PickApparelStuff(ThingDef def, TechLevel tech)
+        {
+            List<ThingDef> allowed = GenStuff.AllowedStuffsFor(def).ToList();
+            if (allowed.Count == 0) return null;
+            var wanted = new List<string>();
+            if (tech >= TechLevel.Spacer)
+                wanted.AddRange(new[] { "Plasteel", "TitaniumBar", "Hyperweave", "Synthread", "Steel", "Kevlar" });
+            else if (tech >= TechLevel.Industrial)
+                wanted.AddRange(new[] { "Steel", "Kevlar", "Synthread", "Cloth", "Leather_Plain", "IronBar" });
+            else
+                wanted.AddRange(new[] { "IronBar", "Steel", "Bronze", "Leather_Plain", "Cloth" });
+            foreach (string name in wanted)
+            {
+                ThingDef s = allowed.FirstOrDefault(a => a.defName == name);
+                if (s != null) return s;
+            }
+            return GenStuff.DefaultStuffFor(def) ?? allowed.FirstOrDefault();
         }
 
         private static void PowerAllTurrets(Map map, Faction faction)
