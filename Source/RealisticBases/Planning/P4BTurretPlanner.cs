@@ -937,9 +937,13 @@ namespace RealisticBases.Planning
                 layout.ApproachDefense?.Sides.Where(s => s.Id == onlySide).Any(s => s.Positions.Any(p =>
                     Distance(p, post) <= 14 && s.Samples.Count(target =>
                         P4BFireLane.CanEngage(post, target, 8, 44, opaque)) >= 4)) == true);
+            IReadOnlyList<string> heavyVanilla = crossingHasStaffedSniper
+                ? new[] { "Turret_Autocannon", "Turret_Sniper" } : new[] { "Turret_Sniper", "Turret_Autocannon" };
+            IReadOnlyList<string> heavyOrder = ActiveTurretPoolOverride != null && ActiveTurretPoolOverride.Count > 0
+                ? ActiveTurretPoolOverride.Where(n => n != "Turret_MiniTurret").Concat(heavyVanilla).Distinct(StringComparer.Ordinal).ToArray()
+                : heavyVanilla;
             IReadOnlyList<string> order = miniOnly ? new[] { "Turret_MiniTurret" } : heavyOnly
-                ? (crossingHasStaffedSniper ? new[] { "Turret_Autocannon", "Turret_Sniper" } :
-                    new[] { "Turret_Sniper", "Turret_Autocannon" }) : HeavyWeaponOrder(targets, frames.Select(f => f.Anchor),
+                ? heavyOrder : HeavyWeaponOrder(targets, frames.Select(f => f.Anchor),
                 previous.Select(g => g.DefName), autocannon?.MaximumRange ?? 0, slug?.MaximumRange ?? 0);
             foreach (string name in order)
             {
