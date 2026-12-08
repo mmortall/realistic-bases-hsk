@@ -440,9 +440,7 @@ namespace RealisticBases.AI
                 Pawn assigned = defenders.FirstOrDefault(p => p != null && p.Spawned &&
                     assignedPawnIds.IndexOf(p.thingIDNumber) is int assignment && assignment >= 0 &&
                     assignment < assignedPostIds.Count && assignedPostIds[assignment] == postIds[i]);
-                bool cover = ownedThings.Any(t => t != null && t.Spawned &&
-                    (t.def.defName == "Sandbags" || t.def.defName == "Barricade") &&
-                    t.Position.AdjacentTo8WayOrInside(postCells[i]));
+                bool cover = HasDefensiveCover(postCells[i]);
                 postState.Add(postIds[i] + ":cover=" + cover + ":pawn=" +
                     (assigned?.thingIDNumber.ToString() ?? "none") + ":occupied=" +
                     (assigned?.Position.InHorDistOf(postCells[i], 1.5f) ?? false) + ":job=" +
@@ -1394,7 +1392,7 @@ namespace RealisticBases.AI
         {
             List<IntVec3> outer = postCells.Where((c, i) => i < postFlags.Count && (postFlags[i] & 3) == 0).ToList();
             List<Thing> cover = ownedThings.Where(t => t != null && t.Spawned &&
-                (t.def.defName == "Sandbags" || t.def.defName == "Barricade") &&
+                IsDefensiveCoverThing(t) &&
                 outer.Any(c => t.Position.AdjacentTo8WayOrInside(c))).ToList();
             foreach (Thing thing in cover) thing.Destroy(DestroyMode.KillFinalize);
             P3Log.Message("SCENARIO_INVALIDATE_OUTER", "map=" + map.uniqueID + " coverDestroyed=" + cover.Count);
@@ -1513,8 +1511,7 @@ namespace RealisticBases.AI
                 bool melee = P3PostFlags.IsMelee(postFlags[i]);
                 Thing gun = GunForPost(postIds[i]);
                 IntVec3 cell = mortarPost && gun != null && gun.Spawned ? gun.InteractionCell : postCells[i];
-                bool cover = mortarPost || melee || ownedThings.Any(t => t != null && t.Spawned &&
-                    (t.def.defName == "Sandbags" || t.def.defName == "Barricade" || t.def.defName == "CE_Embrasure") && t.Position.AdjacentTo8WayOrInside(cell));
+                bool cover = mortarPost || melee || HasDefensiveCover(cell);
                 bool usable = cell.InBounds(map) && cell.Standable(map) && cell.GetEdifice(map) == null &&
                     cover && (!mortarPost || GunAvailable(gun));
                 string[] sectors = postSectors[i].Split('|');
@@ -1714,7 +1711,7 @@ namespace RealisticBases.AI
                 renamed++;
             }
             HashSet<GridPoint> cover = new HashSet<GridPoint>(ownedThings.Where(t => t != null && t.Spawned &&
-                (t.def.defName == "Sandbags" || t.def.defName == "Barricade"))
+                IsDefensiveCoverThing(t))
                 .Select(t => new GridPoint(t.Position.x, t.Position.z)));
             int fieldRoutes = 0;
             IntVec3[] cardinals = { new IntVec3(0, 0, 1), new IntVec3(1, 0, 0),
@@ -2060,6 +2057,32 @@ namespace RealisticBases.AI
                 }
             }
             return "none";
+        }
+
+        private static bool IsDefensiveCoverThing(Thing t)
+        {
+            if (t?.def == null) return false;
+            string n = t.def.defName;
+            return n == "Sandbags" || n == "Barricade" || n == "CE_Embrasure";
+        }
+
+        private bool HasDefensiveCover(IntVec3 cell)
+        {
+            if (ownedThings.Any(t => t != null && t.Spawned && IsDefensiveCoverThing(t) && t.Position.AdjacentTo8WayOrInside(cell)))
+                return true;
+            if (map == null || !cell.InBounds(map)) return false;
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                for (int dz = -1; dz <= 1; dz++)
+                {
+                    IntVec3 c = new IntVec3(cell.x + dx, 0, cell.z + dz);
+                    if (!c.InBounds(map)) continue;
+                    Building edifice = c.GetEdifice(map);
+                    if (edifice != null && edifice.Spawned && (faction == null || edifice.Faction == faction) && IsDefensiveCoverThing(edifice))
+                        return true;
+                }
+            }
+            return false;
         }
 
         private static IntVec3 ToCell(GridPoint point) => new IntVec3(point.X, 0, point.Z);
