@@ -619,8 +619,10 @@ namespace RealisticBases.Generation
                     Thing turret = turrets[plan];
                     CompRefuelable magazine = turret.TryGetComp<CompRefuelable>();
                     CompPowerTrader power = turret.TryGetComp<CompPowerTrader>();
-                    if (magazine == null || power?.PowerNet == null ||
-                        Math.Abs(magazine.Fuel - magazine.Props.fuelCapacity * magazine.Props.initialFuelPercent) > 0.01f ||
+                    bool refuelOk = magazine != null
+                        ? Math.Abs(magazine.Fuel - magazine.Props.fuelCapacity * magazine.Props.initialFuelPercent) <= 0.01f
+                        : HasAmmoUserComp(turret);
+                    if (!refuelOk || power?.PowerNet == null ||
                         !map.reachability.CanReach(ToCell(plan.AccessGate ?? fieldWall.OuterGate), ToCell(plan.ServiceCell),
                             PathEndMode.OnCell, TraverseParms.For(TraverseMode.PassDoors)) ||
                         plan.CoverCells.Any(c => !ToCell(c).GetThingList(map)
@@ -628,7 +630,7 @@ namespace RealisticBases.Generation
                         throw new InvalidOperationException("Turret fuel, net or service realization differs from plan");
                     P2Log.Message("PROCEDURAL_TURRET_AUDIT", "map=" + map.uniqueID +
                         " def=" + turret.def.defName + " powerNet=" + power.PowerNet.GetHashCode() +
-                        " fuel=" + magazine.Fuel + "/" + magazine.Props.fuelCapacity +
+                        " fuel=" + (magazine != null ? magazine.Fuel + "/" + magazine.Props.fuelCapacity : "ce-ammo") +
                         " reserve=" + plan.FuelDefName + ":" + plan.ReserveFuelUnits +
                         " cover=" + plan.CoverCells.Count + " serviceReachable=true");
                 }
@@ -1237,6 +1239,15 @@ namespace RealisticBases.Generation
             CompQuality comp = thing.TryGetComp<CompQuality>();
             if (comp == null) throw new InvalidOperationException("Planned quality cannot be applied to " + thing.def.defName);
             comp.SetQuality((QualityCategory)(int)quality.Value, ArtGenerationContext.Outsider);
+        }
+
+        private static bool HasAmmoUserComp(Thing turret)
+        {
+            if (turret == null) return false;
+            var gun = (turret.GetType().GetProperty("Gun")?.GetValue(turret, null)
+                ?? turret.GetType().GetField("gun", System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)?.GetValue(turret)) as ThingWithComps;
+            ThingWithComps host = gun ?? turret as ThingWithComps;
+            return host?.AllComps != null && host.AllComps.Any(c => c != null && c.GetType().Name == "CompAmmoUser");
         }
 
         private static bool IsEdificeFixture(string defName)

@@ -52,6 +52,8 @@ namespace RealisticBases.Integration
                 foreach (object comp in Elements(Member(thing, "comps")))
                     if (comp is CompProperties_Refuelable || comp.GetType().Name == "CompFueled_Properties")
                         foreach (string f in Names(Member(Member(comp, "fuelFilter"), "thingDefs"))) referencedItems.Add(f);
+                string ceTurretAmmo = FirstCeAmmoDefName(Member(Member(thing, "building"), "turretGunDef"), out _);
+                if (!string.IsNullOrEmpty(ceTurretAmmo)) referencedItems.Add(ceTurretAmmo);
             }
 
             List<CatalogDef> defs = new List<CatalogDef>();
@@ -88,6 +90,23 @@ namespace RealisticBases.Integration
                 object turretVerb = Elements(Member(turretGun, "verbs")).FirstOrDefault();
                 object weaponVerb = Elements(Member(thing, "verbs")).FirstOrDefault();
                 object combatVerb = turretVerb ?? weaponVerb;
+                IEnumerable<string> fuelDefs = Names(Member(Member(fuel, "fuelFilter"), "thingDefs"));
+                double fuelCapacity = Number(Member(fuel, "fuelCapacity"));
+                double fuelMultiplier = Number(Member(fuel, "FuelMultiplierCurrentDifficulty"));
+                double initialFuelPercent = Number(Member(fuel, "initialFuelPercent"));
+                double fuelPerShot = Number(Member(turretVerb, "consumeFuelPerShot"));
+                if (fuel == null && turretGun != null)
+                {
+                    string ceAmmo = FirstCeAmmoDefName(turretGun, out double ceMag);
+                    if (!string.IsNullOrEmpty(ceAmmo))
+                    {
+                        fuelDefs = new[] { ceAmmo };
+                        fuelCapacity = ceMag > 0 ? ceMag : 20;
+                        fuelMultiplier = 1.0;
+                        initialFuelPercent = 1.0;
+                        fuelPerShot = 1.0;
+                    }
+                }
                 HashSet<string> madeAt;
                 producers.TryGetValue(thing.defName, out madeAt);
                 defs.Add(new CatalogDef(thing.defName, category, Tier(Member(thing, "techLevel")), research,
@@ -95,7 +114,7 @@ namespace RealisticBases.Integration
                     Int(Member(thing, "costStuffCount")), Costs(Member(thing, "costList")), stuffProvides,
                     Names(Member(thing, "weaponTags")), Names(Member(Member(thing, "apparel"), "tags")),
                     Names(Member(Member(thing, "apparel"), "layers")), Names(Member(Member(thing, "apparel"), "bodyPartGroups")),
-                    power is CompProperties_Power cp ? (int)Math.Round(cp.PowerConsumption) : Int(Member(power, "basePowerConsumption")), Names(Member(Member(fuel, "fuelFilter"), "thingDefs")),
+                    power is CompProperties_Power cp ? (int)Math.Round(cp.PowerConsumption) : Int(Member(power, "basePowerConsumption")), fuelDefs,
                     Number(Member(fuel, "fuelConsumptionRate")), Bool(Member(thing, "hasInteractionCell")),
                     new GridPoint(Int(Member(offset, "x")), Int(Member(offset, "z"))),
                     Passability(Member(thing, "passability")), value,
@@ -103,8 +122,7 @@ namespace RealisticBases.Integration
                     Name(Member(thing, "designationCategory")), Bool(Member(building, "isTrap")),
                     madeAt, raw, Math.Max(1, Int(Member(thing, "stackLimit"), 1)), work,
                     Name(turretGun), Number(Member(combatVerb, "minRange")), Number(Member(combatVerb, "range")),
-                    Number(Member(fuel, "fuelCapacity")), Number(Member(fuel, "FuelMultiplierCurrentDifficulty")),
-                    Number(Member(fuel, "initialFuelPercent")), Number(Member(turretVerb, "consumeFuelPerShot")),
+                    fuelCapacity, fuelMultiplier, initialFuelPercent, fuelPerShot,
                     Bool(Member(fuel, "factorByDifficulty")), Number(Member(explosive, "explosiveRadius")),
                     Number(Member(building, "combatPower")), Names(Member(affected, "linkableFacilities")),
                     Number(Member(facility, "maxDistance")), Bool(Member(building, "isSittable")),
@@ -148,6 +166,22 @@ namespace RealisticBases.Integration
                 return true;
             }
             return false;
+        }
+
+        private static string FirstCeAmmoDefName(object turretGun, out double magazineSize)
+        {
+            magazineSize = 0;
+            if (turretGun == null) return null;
+            object ammoComp = Elements(Member(turretGun, "comps")).FirstOrDefault(c => c.GetType().Name == "CompProperties_AmmoUser");
+            if (ammoComp == null) return null;
+            magazineSize = Number(Member(ammoComp, "magazineSize"));
+            object ammoSet = Member(ammoComp, "ammoSet");
+            foreach (object link in Elements(Member(ammoSet, "ammoTypes")))
+            {
+                string defName = Name(Member(link, "ammo"));
+                if (!string.IsNullOrEmpty(defName)) return defName;
+            }
+            return null;
         }
 
         private static object Member(object source, string name)
