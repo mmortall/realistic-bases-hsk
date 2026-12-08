@@ -295,7 +295,8 @@ namespace RealisticBasesHSK
         private static int InstallFarmIrrigation(Map map, Faction faction)
         {
             ThingDef sprinklerDef = DefDatabase<ThingDef>.GetNamedSilentFail("IrrigationSprinkler");
-            ThingDef pipeDef = DefDatabase<ThingDef>.GetNamedSilentFail("waterPipe");
+            ThingDef pipeDef = DefDatabase<ThingDef>.GetNamedSilentFail("waterPipeHidden")
+                ?? DefDatabase<ThingDef>.GetNamedSilentFail("waterPipe");
             if (sprinklerDef == null || pipeDef == null) return 0;
 
             List<IntVec3> farmCells = map.listerThings.ThingsInGroup(ThingRequestGroup.Plant)
@@ -831,15 +832,18 @@ namespace RealisticBasesHSK
                 int k = components.Count;
                 bool[] active = new bool[k];
                 var compSealWalls = new List<IntVec3>[k];
+                var compSealDoors = new List<IntVec3>[k];
                 var wallOwners = new Dictionary<int, List<int>>();
                 CellKind[] sim = (CellKind[])grid.Kinds.Clone();
                 var newlyAddedWalls = new HashSet<int>();
+                var newlyAddedSealDoors = new HashSet<int>();
 
                 for (int ci = 0; ci < k; ci++)
                 {
                     List<IntVec3> comp = components[ci];
                     var compSet = new HashSet<IntVec3>(comp);
                     var sealWalls = new List<IntVec3>();
+                    var sealDoors = new List<IntVec3>();
                     bool ok = true;
 
                     // Bridge diagonal-only pairs within the component so corners have no diagonal gaps.
@@ -865,28 +869,40 @@ namespace RealisticBasesHSK
                     }
 
                     // Find open tips of this component and seal each tip to an existing barrier (max 6 steps).
+                    // If a sealing cell sits on a walkway/protected axis, place a Door instead of a Wall so the bunker
+                    // stays 100% closed while remaining passable for defenders!
                     var tips = comp.Where(p =>
                         FortGrid.Cardinals.Count(d =>
                         {
                             IntVec3 n = p + d;
-                            return grid.InGrid(n) && (compSet.Contains(n) || sealWalls.Contains(n) || FortGrid.IsBarrier(sim[grid.Idx(n)]));
+                            return grid.InGrid(n) && (compSet.Contains(n) || sealWalls.Contains(n) || sealDoors.Contains(n) || FortGrid.IsBarrier(sim[grid.Idx(n)]));
                         }) <= 1).ToList();
 
                     foreach (IntVec3 tip in tips)
                     {
                         if (!ok) break;
-                        if (!TryFindSealPathGrid(grid, sim, tip, compSet, out List<IntVec3> path))
+                        if (!TryFindSealPathGrid(grid, sim, tip, compSet, out List<IntVec3> path, out HashSet<IntVec3> pathDoors))
                         {
                             ok = false;
                             break;
                         }
                         foreach (IntVec3 wc in path)
-                            if (!sealWalls.Contains(wc)) sealWalls.Add(wc);
+                        {
+                            if (pathDoors.Contains(wc))
+                            {
+                                if (!sealDoors.Contains(wc)) sealDoors.Add(wc);
+                            }
+                            else
+                            {
+                                if (!sealWalls.Contains(wc)) sealWalls.Add(wc);
+                            }
+                        }
                     }
 
                     if (!ok) continue;
                     active[ci] = true;
                     compSealWalls[ci] = sealWalls;
+                    compSealDoors[ci] = sealDoors;
                     foreach (IntVec3 p in comp) sim[grid.Idx(p)] = CellKind.Embrasure;
                     foreach (IntVec3 wc in sealWalls)
                     {
@@ -900,6 +916,21 @@ namespace RealisticBasesHSK
                         {
                             list = new List<int>();
                             wallOwners[wi] = list;
+                        }
+                        list.Add(ci);
+                    }
+                    foreach (IntVec3 dc in sealDoors)
+                    {
+                        int di = grid.Idx(dc);
+                        if (sim[di] == CellKind.Open)
+                        {
+                            sim[di] = CellKind.Door;
+                            newlyAddedSealDoors.Add(di);
+                        }
+                        if (!wallOwners.TryGetValue(di, out List<int> list))
+                        {
+                            list = new List<int>();
+                            wallOwners[di] = list;
                         }
                         list.Add(ci);
                     }
@@ -922,6 +953,19 @@ namespace RealisticBasesHSK
                                 owners.Remove(ci);
                                 if (owners.Count == 0 && newlyAddedWalls.Remove(wi))
                                     sim[wi] = grid.Kinds[wi];
+                            }
+                        }
+                    }
+                    if (compSealDoors[ci] != null)
+                    {
+                        foreach (IntVec3 dc in compSealDoors[ci])
+                        {
+                            int di = grid.Idx(dc);
+                            if (wallOwners.TryGetValue(di, out List<int> owners))
+                            {
+                                owners.Remove(ci);
+                                if (owners.Count == 0 && newlyAddedSealDoors.Remove(di))
+                                    sim[di] = grid.Kinds[di];
                             }
                         }
                     }
@@ -961,6 +1005,7 @@ namespace RealisticBasesHSK
                     if (badComp >= 0) { PeelComponent(badComp); continue; }
 
                     // Invariant 4: all baseline reachable doors must remain reachable from CoreBFS.
+                    // If a newly added sealing wall cut off a door, convert that sealing wall into a Door first before rolling back!
                     grid.ComputeCoreReachable(sim, simCore, simDist);
                     IntVec3 cutDoor = IntVec3.Invalid;
                     for (int di = 0; di < baselineDoors.Count; di++)
@@ -970,7 +1015,12 @@ namespace RealisticBasesHSK
                     if (cutDoor.IsValid)
                     {
                         int culprit = FindNearestActiveComponent(grid, cutDoor, components, active);
-                        if (culprit >= 0) { PeelComponent(culprit); continue; }
+                        if (culprit >= 0)
+                        {
+                            if (!TryConvertSealWallToDoor(grid, sim, compSealWalls[culprit], newlyAddedWalls, newlyAddedSealDoors, cutDoor))
+                                PeelComponent(culprit);
+                            continue;
+                        }
                     }
 
                     // Invariant 2: every enclosed bunker pocket bordering CE_Embrasure must be reachable from CoreBFS;
@@ -1006,7 +1056,9 @@ namespace RealisticBasesHSK
                     if (peeledForPocket) continue;
 
                     // Invariant 3: every turret must still have a reachable Open cardinal cell.
+                    // If a newly added sealing wall cut off a turret, convert that sealing wall into a Door first before rolling back!
                     int turretCulprit = -1;
+                    IntVec3 cutTurretPos = IntVec3.Invalid;
                     foreach (Building turret in grid.Turrets)
                     {
                         if (!turret.Spawned || turret.Destroyed) continue;
@@ -1016,10 +1068,16 @@ namespace RealisticBasesHSK
                         if (!ok)
                         {
                             turretCulprit = FindNearestActiveComponent(grid, turret.Position, components, active);
+                            cutTurretPos = turret.Position;
                             if (turretCulprit >= 0) break;
                         }
                     }
-                    if (turretCulprit >= 0) { PeelComponent(turretCulprit); continue; }
+                    if (turretCulprit >= 0)
+                    {
+                        if (!TryConvertSealWallToDoor(grid, sim, compSealWalls[turretCulprit], newlyAddedWalls, newlyAddedSealDoors, cutTurretPos))
+                            PeelComponent(turretCulprit);
+                        continue;
+                    }
 
                     // Converged with all 4 invariants satisfied!
                     break;
@@ -1050,7 +1108,7 @@ namespace RealisticBasesHSK
                 foreach (int wi in newlyAddedWalls)
                 {
                     IntVec3 wc = grid.CellAt(wi);
-                    if (carvedDoors.Contains(wc) || wc.GetEdifice(map) != null) continue;
+                    if (carvedDoors.Contains(wc) || newlyAddedSealDoors.Contains(wi) || wc.GetEdifice(map) != null) continue;
                     Thing w = ThingMaker.MakeThing(ThingDefOf.Wall, wallStuff);
                     w.SetFaction(faction);
                     GenSpawn.Spawn(w, wc, map, Rot4.North);
@@ -1058,7 +1116,9 @@ namespace RealisticBasesHSK
                 }
                 if (doorDef != null)
                 {
-                    foreach (IntVec3 dc in carvedDoors)
+                    var allNewDoors = new HashSet<IntVec3>(carvedDoors);
+                    foreach (int di in newlyAddedSealDoors) allNewDoors.Add(grid.CellAt(di));
+                    foreach (IntVec3 dc in allNewDoors)
                     {
                         RoofDef roof = map.roofGrid.RoofAt(dc);
                         Building existing = dc.GetEdifice(map);
@@ -1106,9 +1166,32 @@ namespace RealisticBasesHSK
             return IntVec3.Invalid;
         }
 
-        private static bool TryFindSealPathGrid(FortGrid grid, CellKind[] sim, IntVec3 tip, HashSet<IntVec3> compSet, out List<IntVec3> path)
+        private static bool TryConvertSealWallToDoor(FortGrid grid, CellKind[] sim, List<IntVec3> sealWalls,
+            HashSet<int> newlyAddedWalls, HashSet<int> newlyAddedSealDoors, IntVec3 target)
+        {
+            if (sealWalls == null || sealWalls.Count == 0) return false;
+            IntVec3 best = IntVec3.Invalid;
+            int bestDist = int.MaxValue;
+            foreach (IntVec3 wc in sealWalls)
+            {
+                int wi = grid.Idx(wc);
+                if (sim[wi] != CellKind.ReplaceableWall || !newlyAddedWalls.Contains(wi)) continue;
+                int d2 = wc.DistanceToSquared(target);
+                if (d2 < bestDist) { bestDist = d2; best = wc; }
+            }
+            if (!best.IsValid) return false;
+            int bi = grid.Idx(best);
+            sim[bi] = CellKind.Door;
+            newlyAddedWalls.Remove(bi);
+            newlyAddedSealDoors.Add(bi);
+            return true;
+        }
+
+        private static bool TryFindSealPathGrid(FortGrid grid, CellKind[] sim, IntVec3 tip, HashSet<IntVec3> compSet,
+            out List<IntVec3> path, out HashSet<IntVec3> pathDoors)
         {
             path = new List<IntVec3>();
+            pathDoors = new HashSet<IntVec3>();
             var visited = new HashSet<IntVec3> { tip };
             var parentMap = new Dictionary<IntVec3, IntVec3>();
             var q = new Queue<(IntVec3 cell, int depth)>();
@@ -1129,18 +1212,25 @@ namespace RealisticBasesHSK
                     int ni = grid.Idx(nxt);
                     if (FortGrid.IsBarrier(sim[ni]))
                     {
-                        if (depth == 0) return true; // Tip already touches an existing barrier.
+                        if (depth == 0) return true;
                         IntVec3 trace = cur;
                         while (trace != tip)
                         {
                             path.Add(trace);
+                            if (grid.ProtectedCell[grid.Idx(trace)]) pathDoors.Add(trace);
                             trace = parentMap[trace];
                         }
                         path.Reverse();
                         return true;
                     }
                     if (!visited.Add(nxt)) continue;
-                    if (sim[ni] != CellKind.Open || !grid.BuildableWall[ni] || grid.ProtectedCell[ni]) continue;
+                    if (sim[ni] != CellKind.Open || !grid.BuildableWall[ni]) continue;
+                    // Never build walls/doors on top of pawns, items, or sown crops; protected walkway cells become Doors!
+                    if (grid.ProtectedCell[ni])
+                    {
+                        if (nxt.GetFirstPawn(grid.Map) != null || nxt.GetFirstItem(grid.Map) != null) continue;
+                        if (nxt.GetThingList(grid.Map).Any(t => t is Plant pl && pl.sown)) continue;
+                    }
                     parentMap[nxt] = cur;
                     q.Enqueue((nxt, depth + 1));
                 }
