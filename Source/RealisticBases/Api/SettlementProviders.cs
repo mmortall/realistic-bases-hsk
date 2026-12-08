@@ -82,11 +82,19 @@ namespace RealisticBases.Api
         bool TrySupplyPawn(Pawn pawn, Map map, Settlement settlement);
     }
 
+    // Invoked once after settlement generation and power-net refresh complete (both procedural and vanilla fallback).
+    public interface ISettlementPostSpawnHook
+    {
+        int Priority { get; }
+        void OnSettlementGenerated(Map map, Settlement settlement, SettlementTechStageLevel stage, bool usedProceduralLayout);
+    }
+
     public static class RealisticBasesApi
     {
         private static readonly List<ISettlementSizingProvider> SizingProviders = new List<ISettlementSizingProvider>();
         private static readonly List<ISettlementDefenseProvider> DefenseProviders = new List<ISettlementDefenseProvider>();
         private static readonly List<ISettlementAmmoProvider> AmmoProviders = new List<ISettlementAmmoProvider>();
+        private static readonly List<ISettlementPostSpawnHook> PostSpawnHooks = new List<ISettlementPostSpawnHook>();
 
         public static void RegisterSizingProvider(ISettlementSizingProvider provider)
         {
@@ -107,6 +115,13 @@ namespace RealisticBases.Api
             if (provider == null || AmmoProviders.Contains(provider)) return;
             AmmoProviders.Add(provider);
             AmmoProviders.Sort((a, b) => b.Priority.CompareTo(a.Priority));
+        }
+
+        public static void RegisterPostSpawnHook(ISettlementPostSpawnHook hook)
+        {
+            if (hook == null || PostSpawnHooks.Contains(hook)) return;
+            PostSpawnHooks.Add(hook);
+            PostSpawnHooks.Sort((a, b) => b.Priority.CompareTo(a.Priority));
         }
 
         internal static bool TryApplySizing(SettlementSizingContext context, out SettlementSizingOverride result)
@@ -170,6 +185,22 @@ namespace RealisticBases.Api
             if (pawn == null) return;
             foreach (ISettlementAmmoProvider provider in AmmoProviders)
                 if (provider.TrySupplyPawn(pawn, map, settlement)) return;
+        }
+
+        internal static void NotifyPostSpawn(Map map, Settlement settlement, SettlementTechStageLevel stage, bool usedProceduralLayout)
+        {
+            if (map == null || settlement == null) return;
+            foreach (ISettlementPostSpawnHook hook in PostSpawnHooks)
+            {
+                try
+                {
+                    hook.OnSettlementGenerated(map, settlement, stage, usedProceduralLayout);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("[RealisticBases] Post-spawn hook " + hook.GetType().FullName + " threw: " + ex);
+                }
+            }
         }
     }
 }

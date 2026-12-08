@@ -442,7 +442,7 @@ namespace RealisticBases.Planning
         {
             IEnumerable<CatalogDef> defs = LayoutKit.FurnishingRoles.Select(kit.DefFor).Concat(kit.WorkshopDefs).Concat(new[] { kit.Generator, kit.Battery });
             CatalogDef bad = defs.FirstOrDefault(d => d != null && d.HasInteractionCell && (d.InteractionOffset.X != 0 || d.InteractionOffset.Z == 0));
-            return bad == null ? null : bad.DefName + "(" + bad.InteractionOffset.X + "," + bad.InteractionOffset.Z + ")";
+            return bad?.DefName;
         }
 
         private readonly Dictionary<long, LayoutRoomDemand> powerRooms = new Dictionary<long, LayoutRoomDemand>();

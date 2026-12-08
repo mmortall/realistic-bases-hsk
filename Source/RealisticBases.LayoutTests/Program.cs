@@ -34,6 +34,9 @@ internal static partial class Program
         Run("HSK non-electric stages reject powered buildings", HskNonElectricStageRejectsPoweredRoles);
         Run("HSK loadout downgrades weapons to fit pricey modded catalogs", HskLoadoutWeaponDowngrade);
         Run("HSK neolithic without table/seat/shelf skips dining and splits floor stockpiles", HskNeolithicNoShelfSplitsFloorStockpiles);
+        Run("HSK bench with (0,+Z) interaction offset flips spawn rotation 180 degrees", HskBenchPositiveZInteractionFlipsRotation);
+        Run("HSK cold climate falls back to cheapest legal modded torso shell", HskColdClimateFallsBackToCheapestLegalShell);
+        Run("HSK turret pool override is honored in normal and heavyOnly selection", HskTurretPoolOverrideHonored);
         Run("P4E laboratory stage matrix and compact quest exclusions", P4ELaboratoryStageMatrix);
         Run("P4E occupied room climate and power demand", P4EOccupiedRoomClimate);
         Run("P4E cardinal work dining seats and medical shelves", P4ESeatsAndMedicalShelves);

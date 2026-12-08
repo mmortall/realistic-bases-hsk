@@ -108,6 +108,18 @@ namespace RealisticBases.Generation
 
     public sealed class GenStep_P0Settlement : GenStep
     {
+        internal static int LastGeneratedMapId = -1;
+        internal static SettlementTechStageLevel LastGeneratedStage = SettlementTechStageLevel.IndustrialEarly;
+        internal static bool LastGeneratedProcedural;
+
+        internal static SettlementTechStageLevel FallbackStage(TechLevel tech)
+        {
+            if (tech >= TechLevel.Spacer) return SettlementTechStageLevel.Spacer;
+            if (tech == TechLevel.Industrial) return SettlementTechStageLevel.IndustrialMid;
+            if (tech == TechLevel.Medieval) return SettlementTechStageLevel.Medieval;
+            return SettlementTechStageLevel.Neolithic;
+        }
+
         public override int SeedPart => 1741196301;
 
         public override void Generate(Map map, GenStepParams parms)
@@ -126,12 +138,14 @@ namespace RealisticBases.Generation
 
             // P4A is the ordinary generator; vanilla is the fallback when it fails.
             string fallbackReason = null;
+            SettlementTechStageLevel resolvedStage = FallbackStage(settlement.Faction.def.techLevel);
             try
             {
                 int requestedLayers = RealisticBasesMod.Settings.forceP4WallLayersNext;
                 int layers = requestedLayers >= 1 && requestedLayers <= 3 ? requestedLayers : 0;
                 RealisticBasesMod.Settings.probeProceduralNext = false;
                 P4AMapPlanningRun run = P4AMapPlanner.Run(map, settlement, layers);
+                if (run?.Input?.Equipment?.Kit?.Stage != null) resolvedStage = run.Input.Equipment.Kit.Stage.Level;
                 if (!run.Result.Success)
                 {
                     P2Log.Error("PROCEDURAL_PLAN_REJECT", "map=" + map.uniqueID + " mutationCount=0 diagnostics=" +
@@ -177,6 +191,9 @@ namespace RealisticBases.Generation
             }
             finally
             {
+                LastGeneratedMapId = map.uniqueID;
+                LastGeneratedStage = resolvedStage;
+                LastGeneratedProcedural = fallbackReason == null;
                 if (fallbackReason != null) RunVanillaFallback(map, settlement, parms, fallbackReason);
             }
         }
@@ -352,6 +369,16 @@ namespace RealisticBases.Generation
             map.powerNetManager.UpdatePowerNetsAndConnections_First();
             P0Log.Message("GEN_STEP", "name=RB_P0_SettlementPower order=" + def.order + " map=" + map.uniqueID +
                 " vanillaAutoPower=false terrainRoofPreserved=" + (before == P0MapAudit.TerrainRoofChecksum(map)));
+            Settlement settlement = map.Parent as Settlement;
+            if (settlement != null && settlement.Faction != null)
+            {
+                bool sameMap = GenStep_P0Settlement.LastGeneratedMapId == map.uniqueID;
+                SettlementTechStageLevel stage = sameMap
+                    ? GenStep_P0Settlement.LastGeneratedStage
+                    : GenStep_P0Settlement.FallbackStage(settlement.Faction.def.techLevel);
+                bool usedProcedural = sameMap && GenStep_P0Settlement.LastGeneratedProcedural;
+                RealisticBases.Api.RealisticBasesApi.NotifyPostSpawn(map, settlement, stage, usedProcedural);
+            }
         }
     }
 }

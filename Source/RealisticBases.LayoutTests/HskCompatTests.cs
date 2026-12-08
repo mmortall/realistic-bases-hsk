@@ -114,4 +114,91 @@ internal static partial class Program
         True(demand.Rooms.Count(r => r.Kind == LayoutRoomKind.Pantry) >= 2, "large floor-only pantry splits even when StockpileRoomCapacityTarget is 72");
         True(demand.Rooms.Count(r => r.Kind == LayoutRoomKind.Storage) >= 2, "large floor-only storage splits even when StockpileRoomCapacityTarget is 72");
     }
+
+    private static void HskBenchPositiveZInteractionFlipsRotation()
+    {
+        // Replace SimpleResearchBench with an HSK-style (0,+1) interaction offset and verify equipment resolution + furnishing accept it.
+        var defs = CoreCatalog.Defs.Select(d =>
+            d.DefName == "SimpleResearchBench"
+                ? new CatalogDef(d.DefName, d.Category, d.TechLevel, d.ResearchPrerequisites, d.SizeX, d.SizeZ,
+                    d.StuffCategories, d.CostStuffCount, d.CostList, d.StuffProvides, d.WeaponTags,
+                    d.ApparelTags, d.ApparelLayers, d.ApparelBodyParts, d.BasePowerConsumption, d.Fuel,
+                    d.FuelPerDay, hasInteractionCell: true, interactionOffset: new GridPoint(0, 1), d.Passability,
+                    d.MarketValue, d.ThingClass, d.DesignationCategory, d.IsTrap, d.ProducedAt, d.Raw,
+                    d.StackLimit, d.WorkToMake, d.TurretGunDefName, d.MinimumRange, d.MaximumRange,
+                    d.FuelCapacity, d.FuelMultiplier, d.InitialFuelPercent,
+                    d.FuelPerShot, d.FuelFactorByDifficulty, d.ExplosionRadius, d.CombatPower,
+                    d.LinkableFacilities, d.FacilityMaxDistance, d.IsSittable, d.SupportsSeatedWork, d.SupportsQuality,
+                    d.MaxItemsInCell, d.Nutrition, d.GrowFertility, d.GrowLightRadius, d.GlowRadius,
+                    d.GlowStrength, d.BlocksLight, d.BlocksRoom)
+                : d).ToList();
+        TechCatalog modded = new TechCatalog("hsk-pos-z-bench", defs, CoreCatalog.Research);
+        SettlementTechStage stage = TechStageModel.Create(SettlementTechStageLevel.Medieval);
+        LayoutRequirements req = new LayoutRequirements(4, Industrial, HousingStandard.Barracks, Temperate, 0, 0, 0, stage: stage);
+        LayoutEquipment eq = LayoutEquipment.Resolve(req, modded, LayoutLocalResources.Default, 1, 1);
+        True(eq.Kit.DefFor(SettlementRole.Research)?.DefName == "SimpleResearchBench", "equipment resolution accepts (0,+1) interaction offset on SimpleResearchBench");
+        LayoutFurnishResult furnished = LayoutFurnishing.Furnish(LayoutRoomKind.Laboratory, 7, 7, 3, 1,
+            LayoutDemandModel.FurnishContext(eq.Kit, req, false, null));
+        True(furnished.Success, "laboratory furnishes cleanly with (0,+1) research bench");
+
+        LayoutFixture normal = new LayoutFixture(LayoutFixtureKind.Workbench, "SimpleResearchBench",
+            new[] { new GridPoint(5, 5), new GridPoint(6, 5), new GridPoint(7, 5) },
+            new[] { new GridPoint(6, 4) }, new GridPoint(0, -1), false, 0, false, "lab", flipRotation: false);
+        LayoutFixture flipped = new LayoutFixture(LayoutFixtureKind.Workbench, "SimpleResearchBench",
+            new[] { new GridPoint(5, 5), new GridPoint(6, 5), new GridPoint(7, 5) },
+            new[] { new GridPoint(6, 4) }, new GridPoint(0, -1), false, 0, false, "lab", flipRotation: true);
+        True(flipped.PlanRotation == normal.PlanRotation, "PlanRotation stays unchanged for seat matching");
+        True(flipped.Rotation != normal.Rotation, "FlipRotation rotates spawn Rotation by 180 degrees");
+        True((normal.Rotation == "North" && flipped.Rotation == "South") ||
+             (normal.Rotation == "South" && flipped.Rotation == "North") ||
+             (normal.Rotation == "East" && flipped.Rotation == "West") ||
+             (normal.Rotation == "West" && flipped.Rotation == "East"), "Rotation is exact opposite");
+    }
+
+    private static void HskColdClimateFallsBackToCheapestLegalShell()
+    {
+        // Remove vanilla Parka/Duster/Jacket shells and add two modded torso shells so the cold fallback must pick the cheapest.
+        var defs = CoreCatalog.Defs.Where(d => !d.ApparelLayers.Contains("Shell")).ToList();
+        defs.Add(new CatalogDef("HSK_ExpensiveCoat", CatalogCategory.Apparel, TechTier.Neolithic, Array.Empty<string>(),
+            1, 1, null, 0, null, null, null, new[] { "Neolithic" }, new[] { "Shell" }, new[] { "Torso", "Shoulders", "Arms" },
+            marketValue: 420));
+        defs.Add(new CatalogDef("HSK_CheapCoat", CatalogCategory.Apparel, TechTier.Neolithic, Array.Empty<string>(),
+            1, 1, null, 0, null, null, null, new[] { "Neolithic" }, new[] { "Shell" }, new[] { "Torso", "Shoulders", "Arms" },
+            marketValue: 110));
+        TechCatalog modded = new TechCatalog("hsk-cold-shell", defs, CoreCatalog.Research);
+        SettlementTechStage stage = TechStageModel.Create(SettlementTechStageLevel.Neolithic);
+        LayoutClimate cold = new LayoutClimate(-15, 5);
+        LayoutRequirements req = new LayoutRequirements(4, Tribal, HousingStandard.Barracks, cold, 0, 0, 0, stage: stage);
+        LayoutEquipment eq = LayoutEquipment.Resolve(req, modded, LayoutLocalResources.Default, 1, 1);
+        SettlementLoadout loadout = LayoutLoadoutModel.Build(req, eq.Kit, modded, 1, 2, false);
+        True(loadout.Success, "cold loadout with modded shells succeeds");
+        True(loadout.Residents.All(r => r.Apparel.Any(a => a.DefName == "HSK_CheapCoat")),
+            "every resident receives the cheapest legal modded torso shell in cold climate");
+    }
+
+    private static void HskTurretPoolOverrideHonored()
+    {
+        GridPoint[] targets = { new GridPoint(10, 0) };
+        GridPoint[] posts = { new GridPoint(0, 0) };
+        try
+        {
+            P4BTurretPlanner.ActiveTurretPoolOverride = null;
+            IReadOnlyList<string> defaultNormal = P4BTurretPlanner.HeavyWeaponOrder(targets, posts, Array.Empty<string>(), 25, 45);
+            IReadOnlyList<string> defaultHeavy = P4BTurretPlanner.HeavyOnlyWeaponOrder(crossingHasStaffedSniper: false);
+            True(defaultNormal[0] == "Turret_Autocannon", "default normal order starts with vanilla Autocannon at short range");
+            True(defaultHeavy[0] == "Turret_Sniper", "default heavyOnly order starts with vanilla Sniper");
+
+            P4BTurretPlanner.ActiveTurretPoolOverride = new[] { "Turret_CustomBlaster", "Turret_MiniTurret", "Turret_CustomRail" };
+            IReadOnlyList<string> customNormal = P4BTurretPlanner.HeavyWeaponOrder(targets, posts, Array.Empty<string>(), 25, 45);
+            IReadOnlyList<string> customHeavy = P4BTurretPlanner.HeavyOnlyWeaponOrder(crossingHasStaffedSniper: false);
+            True(customNormal[0] == "Turret_CustomBlaster", "normal order prioritizes ActiveTurretPoolOverride");
+            True(customHeavy[0] == "Turret_CustomBlaster" && customHeavy[1] == "Turret_CustomRail",
+                "heavyOnly order prioritizes ActiveTurretPoolOverride and excludes Turret_MiniTurret");
+            True(!customHeavy.Contains("Turret_MiniTurret"), "heavyOnly never includes Turret_MiniTurret");
+        }
+        finally
+        {
+            P4BTurretPlanner.ActiveTurretPoolOverride = null;
+        }
+    }
 }
