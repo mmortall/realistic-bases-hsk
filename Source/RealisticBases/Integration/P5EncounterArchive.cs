@@ -30,7 +30,7 @@ namespace RealisticBases.Integration
             var controller = map.GetComponent<AI.P3GarrisonController>();
             if (state == null || controller == null) return null;
             List<Pawn> residents = controller.P5Residents
-                .Where(p => p.RaceProps.Humanlike && !p.IsPrisoner && p.HostFaction == null)
+                .Where(p => p.RaceProps.Humanlike && !p.IsPrisoner && p.HostFaction == null && !controller.P5IsPatient(p))
                 .OrderBy(p => p.thingIDNumber).ToList();
             int moved = 0;
             foreach (Pawn pawn in residents)

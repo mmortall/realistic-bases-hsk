@@ -107,6 +107,10 @@ internal static class Program
         Run("P3 tribal encounter excludes mortar content", P3TribalEncounterExcludesMortarContent);
         Run("P3 geometry derives gate and perimeter posts without compound offsets", P3GeometryDerivesPosts);
         Run("P3 geometry rejects disconnected gate endpoints and missing court", P3GeometryRejectsInvalidInputs);
+        Run("P3 v2: civilians never take combat posts or relief slots", P3ThreeClassCiviliansNeverTakeCombatOrReliefPosts);
+        Run("P3 v2: dedicated medics stay Support during combat while soldiers remain", P3ThreeClassDedicatedMedicsStaySupportInCombat);
+        Run("P3 v2: bedridden patients stay SickPatient and do not consume combat quotas", P3ThreeClassBedriddenPatientsKeepPatientRole);
+        Run("P3 v2: mortar crews and interior responders exclude civilians and patients", P3ThreeClassCombatantsExcludeCiviliansFromRespondersAndMortars);
         Console.WriteLine("P1/P2/P3/P4 pure tests: " + (failures == 0 ? "PASS" : "FAIL") + " failures=" + failures);
         return failures == 0 ? 0 : 1;
     }
@@ -1452,6 +1456,130 @@ internal static class Program
         Equal(0, P4FieldPlacement.SelectReachable(roofed,
             new[] { start }, Array.Empty<GridPoint>(), 1).Count,
             "existing roof excludes the only reachable crop cell");
+    }
+
+    private static void P3ThreeClassCiviliansNeverTakeCombatOrReliefPosts()
+    {
+        var posts = new[]
+        {
+            new DefensivePost("perimeter-1", "north", new GridPoint(10, 10), 4, 48, true, true, true, false, false, true),
+            new DefensivePost("perimeter-2", "north", new GridPoint(12, 10), 4, 48, true, true, true, false, false, true),
+            new DefensivePost("inner-1", "north", new GridPoint(11, 14), 0, 3, true, true, true, false, true, true)
+        };
+
+        var onlyCivilians = new[]
+        {
+            new DefenderCandidate(1, DefenderWeaponClass.LongRanged, 32, false, true, false, false, false, isCivilian: true),
+            new DefenderCandidate(2, DefenderWeaponClass.LongRanged, 32, false, true, false, false, false, isCivilian: true)
+        };
+        True(!GarrisonDoctrine.HasViableOuterDefense(onlyCivilians, posts),
+            "civilians alone must not satisfy HasViableOuterDefense");
+
+        var mixed = new[]
+        {
+            new DefenderCandidate(1, DefenderWeaponClass.LongRanged, 32, false, true, false, false, false),
+            new DefenderCandidate(2, DefenderWeaponClass.Melee, 1, false, true, false, false, false),
+            new DefenderCandidate(3, DefenderWeaponClass.LongRanged, 32, false, true, false, false, false, isCivilian: true),
+            new DefenderCandidate(4, DefenderWeaponClass.ShortRanged, 18, false, true, false, false, false, isCivilian: true)
+        };
+
+        GarrisonPlan routine = GarrisonDoctrine.Assign(new GarrisonSituation(
+            1000, mixed, posts, false, "north", false, true, true,
+            new GridPoint(11, 15), new GridPoint(11, 15), 1, new GridPoint[0], new GridPoint[0], new string[0], 0));
+        Equal(GarrisonRole.CivilianWorker, routine.Assignments.Single(a => a.DefenderId == 3).Role, "civilian in routine");
+        Equal(GarrisonRole.CivilianWorker, routine.Assignments.Single(a => a.DefenderId == 4).Role, "civilian2 in routine");
+
+        GarrisonPlan assault = GarrisonDoctrine.Assign(new GarrisonSituation(
+            2000, mixed, posts, true, "north", false, true, false,
+            new GridPoint(11, 15), new GridPoint(11, 15), 1,
+            new[] { new GridPoint(10, 5) }, new GridPoint[0], new string[0], 25, assaultSignal: true));
+        Equal(GarrisonRole.CivilianWorker, assault.Assignments.Single(a => a.DefenderId == 3).Role, "civilian in assault");
+        Equal(GarrisonRole.CivilianWorker, assault.Assignments.Single(a => a.DefenderId == 4).Role, "civilian2 in assault");
+        Equal(GarrisonRole.RangedPost, assault.Assignments.Single(a => a.DefenderId == 1).Role, "soldier ranged in assault");
+        Equal(GarrisonRole.GateReserve, assault.Assignments.Single(a => a.DefenderId == 2).Role, "soldier melee in assault");
+    }
+
+    private static void P3ThreeClassDedicatedMedicsStaySupportInCombat()
+    {
+        var posts = new[]
+        {
+            new DefensivePost("perimeter-1", "north", new GridPoint(10, 10), 4, 48, true, true, true, false, false, true),
+            new DefensivePost("perimeter-2", "north", new GridPoint(12, 10), 4, 48, true, true, true, false, false, true),
+            new DefensivePost("inner-1", "north", new GridPoint(11, 14), 0, 3, true, true, true, false, true, true)
+        };
+        var garrison = new[]
+        {
+            new DefenderCandidate(1, DefenderWeaponClass.LongRanged, 32, false, true, false, false, false),
+            new DefenderCandidate(2, DefenderWeaponClass.LongRanged, 32, false, true, false, false, false),
+            new DefenderCandidate(3, DefenderWeaponClass.ShortRanged, 18, false, true, false, false, false, canTend: true, isDedicatedMedic: true),
+            new DefenderCandidate(4, DefenderWeaponClass.ShortRanged, 18, false, true, false, false, false, canTend: true, isDedicatedMedic: true)
+        };
+
+        GarrisonPlan assault = GarrisonDoctrine.Assign(new GarrisonSituation(
+            2000, garrison, posts, true, "north", false, true, false,
+            new GridPoint(11, 15), new GridPoint(11, 15), 1,
+            new[] { new GridPoint(10, 5) }, new GridPoint[0], new string[0], 25,
+            assaultSignal: true, criticalSupportRequired: false));
+        Equal(GarrisonRole.Support, assault.Assignments.Single(a => a.DefenderId == 3).Role, "medic 3 stays Support in assault");
+        Equal(GarrisonRole.Support, assault.Assignments.Single(a => a.DefenderId == 4).Role, "medic 4 stays Support in assault");
+
+        var onlyMedicsLeft = garrison.Where(d => d.IsDedicatedMedic).ToArray();
+        GarrisonPlan lastStand = GarrisonDoctrine.Assign(new GarrisonSituation(
+            2500, onlyMedicsLeft, posts, true, "north", false, true, false,
+            new GridPoint(11, 15), new GridPoint(11, 15), 1,
+            new[] { new GridPoint(10, 5) }, new GridPoint[0], new string[0], 25,
+            assaultSignal: true, criticalSupportRequired: false));
+        True(lastStand.Assignments.All(a => a.Role != GarrisonRole.Support),
+            "when no combat soldiers remain, medics take defensive posts");
+    }
+
+    private static void P3ThreeClassBedriddenPatientsKeepPatientRole()
+    {
+        var posts = new[]
+        {
+            new DefensivePost("perimeter-1", "north", new GridPoint(10, 10), 4, 48, true, true, true, false, false, true),
+            new DefensivePost("perimeter-2", "north", new GridPoint(12, 10), 4, 48, true, true, true, false, false, true)
+        };
+        var garrison = new[]
+        {
+            new DefenderCandidate(1, DefenderWeaponClass.LongRanged, 32, false, true, false, false, false),
+            new DefenderCandidate(2, DefenderWeaponClass.LongRanged, 32, false, true, false, false, false),
+            new DefenderCandidate(3, DefenderWeaponClass.Melee, 1, false, false, false, true, true, isBedriddenPatient: true)
+        };
+
+        GarrisonPlan assault = GarrisonDoctrine.Assign(new GarrisonSituation(
+            2000, garrison, posts, true, "north", false, true, true,
+            new GridPoint(11, 15), new GridPoint(11, 15), 1,
+            new[] { new GridPoint(10, 5) }, new GridPoint[0], new string[0], 25, assaultSignal: true));
+        Equal(GarrisonRole.SickPatient, assault.Assignments.Single(a => a.DefenderId == 3).Role, "patient stays SickPatient");
+        Equal(GarrisonRole.RangedPost, assault.Assignments.Single(a => a.DefenderId == 1).Role, "soldier 1 holds post");
+        Equal(GarrisonRole.RangedPost, assault.Assignments.Single(a => a.DefenderId == 2).Role, "soldier 2 holds post");
+    }
+
+    private static void P3ThreeClassCombatantsExcludeCiviliansFromRespondersAndMortars()
+    {
+        var posts = new[]
+        {
+            new DefensivePost("mortar-1", "north", new GridPoint(11, 16), 12, 120, false, false, true, true, false, true),
+            new DefensivePost("inner-1", "north", new GridPoint(11, 14), 0, 3, true, true, true, false, true, true)
+        };
+        var garrison = new[]
+        {
+            new DefenderCandidate(1, DefenderWeaponClass.LongRanged, 32, true, true, false, false, false, restLevel: 0.9f),
+            new DefenderCandidate(2, DefenderWeaponClass.LongRanged, 32, true, true, false, false, false, restLevel: 0.5f),
+            new DefenderCandidate(3, DefenderWeaponClass.LongRanged, 40, true, true, false, false, false, restLevel: 1.0f, isCivilian: true),
+            new DefenderCandidate(4, DefenderWeaponClass.LongRanged, 40, false, false, false, true, true, restLevel: 1.0f, isBedriddenPatient: true)
+        };
+
+        GarrisonPlan breach = GarrisonDoctrine.Assign(new GarrisonSituation(
+            3000, garrison, posts, true, "north", true, false, false,
+            new GridPoint(11, 15), new GridPoint(11, 15), 1,
+            new[] { new GridPoint(11, 13) }, new GridPoint[0], new string[0], 30,
+            assaultSignal: true, compoundPenetrated: true, interiorHostileCells: new[] { new GridPoint(11, 13) }));
+        Equal(GarrisonRole.CivilianWorker, breach.Assignments.Single(a => a.DefenderId == 3).Role, "civilian never becomes responder");
+        Equal(GarrisonRole.SickPatient, breach.Assignments.Single(a => a.DefenderId == 4).Role, "patient never becomes responder");
+        True(breach.Assignments.Any(a => (a.DefenderId == 1 || a.DefenderId == 2) && a.Role == GarrisonRole.InteriorResponder),
+            "combatant soldier becomes InteriorResponder");
     }
 
     private static SettlementProfile Profile(int candidates = 128) =>

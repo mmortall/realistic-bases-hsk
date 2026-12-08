@@ -201,6 +201,7 @@
             </li>
           </subNodes>
         </li>
+        <li Class="RealisticBases.AI.JobGiver_P5BOffDutyWander" />
       </subNodes>
     </thinkNode>
   </DutyDef>

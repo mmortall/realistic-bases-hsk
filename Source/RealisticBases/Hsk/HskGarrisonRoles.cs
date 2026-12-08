@@ -7,6 +7,8 @@ using RealisticBases.AI;
 using RimWorld;
 using RimWorld.Planet;
 using Verse;
+using Verse.AI;
+using Verse.AI.Group;
 
 namespace RealisticBasesHSK
 {
@@ -21,7 +23,9 @@ namespace RealisticBasesHSK
             P3GarrisonController controller = map.GetComponent<P3GarrisonController>();
 
             List<Pawn> allResidents = map.mapPawns.PawnsInFaction(faction)
-                .Where(p => p != null && !p.Dead && !p.Downed && p.RaceProps?.Humanlike == true && !p.IsPrisoner && p.HostFaction == null)
+                .Where(p => p != null && !p.Dead && !p.Downed && p.RaceProps?.Humanlike == true
+                    && !p.IsPrisoner && p.HostFaction == null
+                    && !(p.GetLord()?.LordJob is LordJob_ManTurrets))
                 .OrderBy(p => p.thingIDNumber)
                 .ToList();
 
@@ -81,18 +85,22 @@ namespace RealisticBasesHSK
                 else
                 {
                     ammoProvider?.TrySupplyPawn(soldier, map, settlement);
+                    if (i % 3 == 0 && GiveCeGrenades(soldier, tech, i))
+                        grenadesGiven++;
                 }
-
-                if (i % 3 == 0 && GiveCeGrenades(soldier, tech, i))
-                    grenadesGiven++;
             }
 
             // 4. Spawn 1-2 SickPatients into unoccupied Medbay Medical beds.
             int patientsSpawned = SpawnMedbayPatients(map, faction, tech, rooms, controller, patientIds);
 
-            // 5. Register all 3-role archetypes on P3GarrisonController so GarrisonDoctrine activates them immediately.
+            // 5. Register all 3-role archetypes on P3GarrisonController and immediately apply P3 duties at tick 0.
             if (controller != null)
+            {
                 controller.SetResidentArchetypes(medicIds, workerIds, patientIds);
+                Lord p3Lord = map.lordManager?.lords?.FirstOrDefault(l => l.faction == faction && l.LordJob is LordJob_P3Garrison);
+                if (p3Lord != null)
+                    controller.RefreshAndApply(p3Lord, true);
+            }
 
             // 6. Spawn 1-2 3rd-faction Prisoners inside Jail cells (never added to P3Garrison defenders).
             int prisonersSpawned = SpawnJailPrisoners(map, faction, tech, rooms);
@@ -106,18 +114,18 @@ namespace RealisticBasesHSK
             if (p.apparel != null && tech >= TechLevel.Medieval)
             {
                 string[] body = tech >= TechLevel.Industrial
-                    ? new[] { "Apparel_DoctorUniform", "Apparel_MarineShirt", "Apparel_CollarShirt" }
-                    : new[] { "Apparel_CollarShirt", "Apparel_TribalA" };
+                    ? new[] { "Apparel_LabCoat", "Apparel_MarineShirt", "Apparel_CollarShirt" }
+                    : new[] { "Apparel_CollarShirt", "Apparel_BasicShirt", "Apparel_TribalA" };
                 string[] vest = tech >= TechLevel.Industrial
-                    ? new[] { "Armor_FlakVest", "Armor_TacticalVest" }
-                    : new[] { "Armor_Leather" };
+                    ? new[] { "Apparel_FlakVest", "Armor_TacticalVest" }
+                    : new[] { "Apparel_Jacket", "Apparel_Duster" };
                 string[] helm = tech >= TechLevel.Industrial
                     ? new[] { "Helmet_Security", "Apparel_CowboyHat" }
                     : new string[0];
 
                 bool changed = TryWearFromPool(p, body, p.thingIDNumber, tech);
-                changed |= TryWearFromPool(p, vest, p.thingIDNumber, tech);
-                changed |= TryWearFromPool(p, helm, p.thingIDNumber, tech);
+                changed |= TryWearFromPool(p, vest, p.thingIDNumber + 1, tech);
+                changed |= TryWearFromPool(p, helm, p.thingIDNumber + 2, tech);
                 if (changed) p.Drawer?.renderer?.SetAllGraphicsDirty();
             }
 
@@ -156,10 +164,18 @@ namespace RealisticBasesHSK
                         if (!ap.Destroyed) ap.Destroy();
                     }
                 }
-                string[] civClothes = tech >= TechLevel.Industrial
-                    ? new[] { "Apparel_CollarShirt", "Apparel_Jacket", "Apparel_Pants" }
-                    : new[] { "Apparel_TribalA", "Apparel_BasicShirt" };
-                TryWearFromPool(p, civClothes, p.thingIDNumber, tech);
+                bool coldBiome = p.Map != null && p.Map.mapTemperature.SeasonalTemp < 12f;
+                if (tech >= TechLevel.Industrial)
+                {
+                    TryWearFromPool(p, new[] { "Apparel_Pants" }, p.thingIDNumber, tech);
+                    TryWearFromPool(p, new[] { "Apparel_CollarShirt", "Apparel_BasicShirt" }, p.thingIDNumber + 1, tech);
+                    TryWearFromPool(p, coldBiome ? new[] { "Apparel_Parka", "Apparel_Jacket" } : new[] { "Apparel_Jacket", "Apparel_Duster" }, p.thingIDNumber + 2, tech);
+                }
+                else
+                {
+                    TryWearFromPool(p, new[] { "Apparel_Pants", "Apparel_TribalA" }, p.thingIDNumber, tech);
+                    TryWearFromPool(p, coldBiome ? new[] { "Apparel_Parka", "Apparel_TribalA" } : new[] { "Apparel_BasicShirt", "Apparel_TribalA" }, p.thingIDNumber + 1, tech);
+                }
                 p.Drawer?.renderer?.SetAllGraphicsDirty();
             }
 
@@ -344,12 +360,13 @@ namespace RealisticBasesHSK
             foreach (Building_Bed bed in freeMedBeds)
             {
                 IntVec3 slot = bed.GetSleepingSlotPos(0);
-                if (!slot.InBounds(map) || !slot.Standable(map) || slot.GetFirstPawn(map) != null) continue;
+                // BedBase has PassThroughOnly passability so Standable() is always false; check Walkable() + empty bed.
+                if (!slot.InBounds(map) || !slot.Walkable(map) || bed.CurOccupants.Any() || slot.GetFirstPawn(map) != null)
+                    continue;
 
                 Pawn patient = PawnGenerator.GeneratePawn(new PawnGenerationRequest(
                     kind, faction, PawnGenerationContext.NonPlayer, map.Tile, allowDowned: false));
                 GenSpawn.Spawn(patient, slot, map);
-                patient.ownership?.ClaimBedIfNonMedical(bed);
 
                 // Give a non-lethal tendable condition so medics treat them in Medbay.
                 if (fluDef != null)
@@ -371,6 +388,8 @@ namespace RealisticBasesHSK
 
                 patientIds.Add(patient.thingIDNumber);
                 controller?.RegisterPatientPawn(patient);
+                if (patient.jobs != null)
+                    patient.jobs.TryTakeOrderedJob(JobMaker.MakeJob(JobDefOf.LayDown, bed), JobTag.Misc);
                 spawned++;
             }
             return spawned;
@@ -396,11 +415,13 @@ namespace RealisticBasesHSK
             foreach (Building_Bed bed in prisonBeds)
             {
                 IntVec3 slot = bed.GetSleepingSlotPos(0);
-                if (!slot.InBounds(map) || !slot.Standable(map) || slot.GetFirstPawn(map) != null) continue;
+                // BedBase has PassThroughOnly passability so Standable() is always false; check Walkable() + empty bed.
+                if (!slot.InBounds(map) || !slot.Walkable(map) || bed.CurOccupants.Any() || slot.GetFirstPawn(map) != null)
+                    continue;
 
                 Pawn prisoner = PawnGenerator.GeneratePawn(new PawnGenerationRequest(
                     kind, prisonerFaction, PawnGenerationContext.NonPlayer, map.Tile));
-                // Disarm prisoner and strip armor.
+                // Disarm prisoner and strip armor/helmets/shields.
                 if (prisoner.equipment?.Primary != null)
                 {
                     ThingWithComps w = prisoner.equipment.Primary;
@@ -409,6 +430,19 @@ namespace RealisticBasesHSK
                 }
                 if (prisoner.inventory?.innerContainer != null)
                     prisoner.inventory.innerContainer.ClearAndDestroyContents();
+                if (prisoner.apparel != null)
+                {
+                    List<Apparel> worn = prisoner.apparel.WornApparel;
+                    for (int ai = worn.Count - 1; ai >= 0; ai--)
+                    {
+                        Apparel ap = worn[ai];
+                        prisoner.apparel.Remove(ap);
+                        if (!ap.Destroyed) ap.Destroy();
+                    }
+                    TryWearFromPool(prisoner, new[] { "Apparel_Pants" }, prisoner.thingIDNumber, TechLevel.Industrial);
+                    TryWearFromPool(prisoner, new[] { "Apparel_BasicShirt", "Apparel_TribalA" }, prisoner.thingIDNumber + 1, TechLevel.Industrial);
+                    prisoner.Drawer?.renderer?.SetAllGraphicsDirty();
+                }
 
                 GenSpawn.Spawn(prisoner, slot, map);
                 prisoner.guest?.SetGuestStatus(settlementFaction, GuestStatus.Prisoner);
@@ -451,11 +485,11 @@ namespace RealisticBasesHSK
             if (allowed.Count == 0) return null;
             var wanted = new List<string>();
             if (tech >= TechLevel.Spacer)
-                wanted.AddRange(new[] { "Plasteel", "TitaniumBar", "Hyperweave", "Synthread", "Steel", "Kevlar" });
+                wanted.AddRange(new[] { "Plasteel", "Titanium", "Hyperweave", "Synthread", "Steel", "Kevlar" });
             else if (tech >= TechLevel.Industrial)
-                wanted.AddRange(new[] { "Steel", "Kevlar", "Synthread", "Cloth", "Leather_Plain", "IronBar" });
+                wanted.AddRange(new[] { "Steel", "Kevlar", "Synthread", "Cloth", "Leather_Plain", "CastIron" });
             else
-                wanted.AddRange(new[] { "IronBar", "Steel", "Bronze", "Leather_Plain", "Cloth" });
+                wanted.AddRange(new[] { "CastIron", "Steel", "Bronze", "Leather_Plain", "Cloth" });
             foreach (string name in wanted)
             {
                 ThingDef s = allowed.FirstOrDefault(a => a.defName == name);

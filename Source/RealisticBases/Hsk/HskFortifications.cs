@@ -303,7 +303,8 @@ namespace RealisticBasesHSK
         private static int InstallFarmIrrigation(Map map, Faction faction)
         {
             ThingDef sprinklerDef = DefDatabase<ThingDef>.GetNamedSilentFail("IrrigationSprinkler");
-            ThingDef pipeDef = DefDatabase<ThingDef>.GetNamedSilentFail("waterPipeHidden")
+            ThingDef pipeDef = DefDatabase<ThingDef>.GetNamedSilentFail("sewagePipeHidden")
+                ?? DefDatabase<ThingDef>.GetNamedSilentFail("sewagePipeStuff")
                 ?? DefDatabase<ThingDef>.GetNamedSilentFail("waterPipe");
             if (sprinklerDef == null || pipeDef == null) return 0;
 

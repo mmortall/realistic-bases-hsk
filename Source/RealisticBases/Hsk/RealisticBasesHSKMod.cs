@@ -40,7 +40,11 @@ namespace RealisticBasesHSK
             if (map.generatorDef?.defName == "SettlementPlatform") return;
             HskPostMapGenCleanup cleanupComp = map.GetComponent<HskPostMapGenCleanup>();
             if (cleanupComp != null && cleanupComp.AppliedPostSpawn) return;
-            if (IsSettlementRevisit(settlement)) return;
+            if (IsSettlementRevisit(settlement))
+            {
+                RestoreRevisitArchetypes(map, faction);
+                return;
+            }
             if (cleanupComp != null) cleanupComp.AppliedPostSpawn = true;
 
             int warmed = 0;
@@ -108,6 +112,38 @@ namespace RealisticBasesHSK
             if (state == null) return false;
             FieldInfo genField = AccessTools.Field(state.GetType(), "generationCount");
             return genField != null && genField.GetValue(state) is int count && count > 1;
+        }
+
+        // Restores medic/worker role lists on revisit when HskGarrisonRoles is skipped so unarmed civilians
+        // never get sent to perimeter embrasures on a newly created P3GarrisonController.
+        private static void RestoreRevisitArchetypes(Map map, Faction faction)
+        {
+            var controller = map?.GetComponent<RealisticBases.AI.P3GarrisonController>();
+            if (controller == null) return;
+            var medics = new List<int>();
+            var workers = new List<int>();
+            foreach (Pawn p in map.mapPawns.PawnsInFaction(faction))
+            {
+                if (p == null || p.Dead || !p.RaceProps.Humanlike || p.IsPrisoner || p.HostFaction != null) continue;
+                bool hasMeds = p.inventory?.innerContainer?.Any(t => t.def.IsMedicine) == true;
+                if (hasMeds && !p.WorkTypeIsDisabled(WorkTypeDefOf.Doctor))
+                {
+                    medics.Add(p.thingIDNumber);
+                    foreach (Thing t in p.inventory.innerContainer)
+                        if (t.def.IsMedicine) controller.RegisterMedicineThing(t);
+                    continue;
+                }
+                bool unarmedCivilian = p.equipment?.Primary == null
+                    && p.apparel?.WornApparel?.Any(a => a.def.defName.StartsWith("Armor_", StringComparison.Ordinal)) != true;
+                if (unarmedCivilian)
+                    workers.Add(p.thingIDNumber);
+            }
+            if (medics.Count > 0 || workers.Count > 0)
+            {
+                controller.SetResidentArchetypes(medics, workers, null);
+                var lord = map.lordManager?.lords?.FirstOrDefault(l => l.faction == faction && l.LordJob is RealisticBases.AI.LordJob_P3Garrison);
+                if (lord != null) controller.RefreshAndApply(lord, true);
+            }
         }
     }
 

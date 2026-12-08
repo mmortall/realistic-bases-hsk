@@ -159,10 +159,10 @@ namespace RealisticBasesHSK
                 }
             }
 
-            // 3. Trace 16 edge approach corridors back to the base via steepest descent on distFromBase.
+            // 3. Trace 24+ edge approach corridors back to the base via steepest descent on distFromBase.
             bool[] onCorridor = new bool[len];
             var anchors = new List<IntVec3>();
-            int step = Math.Max(12, Math.Min(w, h) / 6);
+            int step = Math.Min(16, Math.Max(8, Math.Min(w, h) / 10));
             for (int x = EdgeBuffer; x < w - EdgeBuffer; x += step)
             {
                 anchors.Add(new IntVec3(x, 0, EdgeBuffer));
@@ -174,11 +174,12 @@ namespace RealisticBasesHSK
                 anchors.Add(new IntVec3(w - 1 - EdgeBuffer, 0, z));
             }
 
+            int maxTrace = w + h;
             for (int a = 0; a < anchors.Count; a++)
             {
                 int cur = anchors[a].z * w + anchors[a].x;
                 if (blocked[cur] || distFromBase[cur] == int.MaxValue) continue;
-                for (int iter = 0; iter < 400; iter++)
+                for (int iter = 0; iter < maxTrace; iter++)
                 {
                     onCorridor[cur] = true;
                     if (distFromBase[cur] == 0) break;
@@ -254,8 +255,9 @@ namespace RealisticBasesHSK
                     if (excluded[c.z * w + c.x] || !c.InBounds(map) || !c.Standable(map) || c.GetEdifice(map) != null || c.GetTerrain(map).IsWater)
                         continue;
 
-                    // Flank obstacles on edge cells of wider spans (>= 4).
-                    if (span.Count >= 4 && (si == 0 || si == span.Count - 1) && wireDef != null)
+                    // Flank obstacles on edge cells of wider spans (>= 4), checking full OccupiedRect (chevalDeFrise is 2x1).
+                    if (span.Count >= 4 && (si == 0 || si == span.Count - 1) && wireDef != null
+                        && CanPlaceMultiCellObstacle(map, c, Rot4.North, wireDef, excluded, placedTrapCells))
                     {
                         ThingDef wStuff = wireDef.MadeFromStuff ? PickObstacleStuff(wireDef, tech) : null;
                         if (!wireDef.MadeFromStuff || wStuff != null)
@@ -378,7 +380,19 @@ namespace RealisticBasesHSK
                     q.Enqueue(nidx);
                 }
             }
-            return true; // Disconnected locally within radius 14 -> true mountain pass!
+            return visited.Count < 800; // Disconnected locally inside radius 14 -> true mountain pass!
+        }
+
+        private static bool CanPlaceMultiCellObstacle(Map map, IntVec3 pos, Rot4 rot, ThingDef def, bool[] excluded, List<IntVec3> placedTraps)
+        {
+            int w = map.Size.x;
+            foreach (IntVec3 c in GenAdj.OccupiedRect(pos, rot, def.size))
+            {
+                if (!c.InBounds(map) || excluded[c.z * w + c.x] || !c.Standable(map) || c.GetEdifice(map) != null || c.GetTerrain(map).IsWater)
+                    return false;
+                if (placedTraps.Contains(c)) return false;
+            }
+            return true;
         }
 
         private static ThingDef PickTrapStuff(ThingDef def, TechLevel tech)
@@ -386,8 +400,8 @@ namespace RealisticBasesHSK
             if (def == null || !def.MadeFromStuff) return null;
             List<ThingDef> allowed = GenStuff.AllowedStuffsFor(def).ToList();
             var wanted = tech >= TechLevel.Industrial
-                ? new[] { "Steel", "IronBar", "BlocksGranite", "WoodLog" }
-                : new[] { "IronBar", "WoodLog", "BlocksGranite" };
+                ? new[] { "Steel", "CastIron", "BlocksGranite", "WoodLog" }
+                : new[] { "CastIron", "WoodLog", "BlocksGranite" };
             foreach (string name in wanted)
             {
                 ThingDef s = allowed.FirstOrDefault(a => a.defName == name);
@@ -401,8 +415,8 @@ namespace RealisticBasesHSK
             if (def == null || !def.MadeFromStuff) return null;
             List<ThingDef> allowed = GenStuff.AllowedStuffsFor(def).ToList();
             var wanted = tech >= TechLevel.Industrial
-                ? new[] { "Steel", "IronBar", "WoodLog" }
-                : new[] { "WoodLog", "IronBar", "Steel" };
+                ? new[] { "Steel", "CastIron", "WoodLog" }
+                : new[] { "WoodLog", "CastIron", "Steel" };
             foreach (string name in wanted)
             {
                 ThingDef s = allowed.FirstOrDefault(a => a.defName == name);

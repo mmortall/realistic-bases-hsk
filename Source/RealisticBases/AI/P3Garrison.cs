@@ -320,10 +320,19 @@ namespace RealisticBases.AI
         internal bool P3InteriorResponder(Pawn pawn) => AssignedRole(pawn) == GarrisonRole.InteriorResponder;
         // Relieved defenders sleep only while no assault is on; a patient's
         // bed rest is separate (JobGiver_P5PatientBedRest).
-        internal bool P5MaySleep(Pawn pawn) => P5NeedsRelief(pawn) && Standby(currentState);
-        internal bool P5NeedsJobSafe(Pawn pawn, Job job) => SupportJobSafe(pawn, job) &&
-            (job != null && (job.targetA.Cell.IsValid || job.targetB.Cell.IsValid || job.targetC.Cell.IsValid) ||
-                !IsInteriorDangerCell(pawn.Position));
+        internal bool P5MaySleep(Pawn pawn) =>
+            (P5NeedsRelief(pawn) || AssignedRole(pawn) == GarrisonRole.CivilianWorker) && Standby(currentState);
+        internal bool P5NeedsJobSafe(Pawn pawn, Job job)
+        {
+            if (!SupportJobSafe(pawn, job)) return false;
+            if (!Standby(currentState) && IsWorker(pawn))
+            {
+                IntVec3 dest = job?.targetA.Cell.IsValid == true ? job.targetA.Cell : pawn.Position;
+                if (!OffDutyCellAllowed(dest) || !dest.Roofed(map)) return false;
+            }
+            return (job != null && (job.targetA.Cell.IsValid || job.targetB.Cell.IsValid || job.targetC.Cell.IsValid))
+                || !IsInteriorDangerCell(pawn.Position);
+        }
         internal bool P5CellSafe(Pawn pawn, IntVec3 cell) => RouteAvoidingInteriorDanger(pawn, cell, 160);
 
         internal IntVec3 OffDutyRoot(Pawn pawn)
@@ -508,6 +517,13 @@ namespace RealisticBases.AI
             assignedDestinations.Clear();
             assignedRoles.Clear();
             assignedTicks.Clear();
+            medicPawnIds.Clear();
+            workerPawnIds.Clear();
+            patientPawnIds.Clear();
+            interiorDangerCells.Clear();
+            withdrawalThreats.Clear();
+            interiorConceded = false;
+            garrisonEverDefeated = false;
             planDigest = null;
             profileId = null;
             mortar = null;
@@ -1533,7 +1549,7 @@ namespace RealisticBases.AI
             IntVec3 position = pawn.Position;
             bool isMedic = IsMedic(pawn);
             bool isWorker = IsWorker(pawn);
-            bool isPatient = IsPatient(pawn);
+            bool isPatient = IsPatient(pawn) && HealthAIUtility.ShouldSeekMedicalRest(pawn);
             var reachablePostIds = new List<string>();
             if (!isWorker && !isPatient)
             {
@@ -1588,6 +1604,13 @@ namespace RealisticBases.AI
             assignedDestinations.Clear();
             assignedRoles.Clear();
             assignedTicks.Clear();
+            medicPawnIds.Clear();
+            workerPawnIds.Clear();
+            patientPawnIds.Clear();
+            interiorDangerCells.Clear();
+            withdrawalThreats.Clear();
+            interiorConceded = false;
+            garrisonEverDefeated = false;
             foreach (GarrisonAssignment assignment in plan.Assignments)
             {
                 Pawn pawn = lord.ownedPawns.FirstOrDefault(p => p.thingIDNumber == assignment.DefenderId);
@@ -1605,7 +1628,7 @@ namespace RealisticBases.AI
                 pawn.mindState.duty = new PawnDuty(duty, ToCell(assignment.Destination),
                     assignment.Role == GarrisonRole.RangedPost ? 7f : 4f);
                 Pawn currentTarget = pawn.CurJob?.targetA.Thing as Pawn;
-                bool currentTargetIsHostile = currentTarget != null && currentTarget.HostileTo(faction);
+                bool currentTargetIsHostile = IsActiveHostile(currentTarget);
                 if (assignment.Role == GarrisonRole.InteriorResponder && old?.Item2 != (int)GarrisonRole.InteriorResponder &&
                     !currentTargetIsHostile)
                     pawn.jobs.EndCurrentJob(JobCondition.InterruptForced, startNewJob: false);
@@ -1742,7 +1765,7 @@ namespace RealisticBases.AI
                 if (role == GarrisonRole.InteriorResponder || interiorDangerCells.Count == 0) continue;
                 bool combatRole = role == GarrisonRole.RangedPost || role == GarrisonRole.InnerFallback;
                 Pawn hostileTarget = currentJob.targetA.Thing as Pawn;
-                bool pursuing = combatRole && hostileTarget != null && hostileTarget.HostileTo(faction);
+                bool pursuing = combatRole && IsActiveHostile(hostileTarget);
                 if (pursuing ? TargetAllowed(pawn, hostileTarget) : SupportJobSafe(pawn, currentJob)) continue;
                 string job = currentJob.def.defName;
                 pawn.jobs.EndCurrentJob(JobCondition.InterruptForced, startNewJob: false);

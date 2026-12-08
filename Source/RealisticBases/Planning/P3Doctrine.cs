@@ -378,7 +378,7 @@ namespace RealisticBases.Planning
             if (validPosts.Count == 0) state = GarrisonState.InnerFallback;
 
             HashSet<string> occupied = new HashSet<string>(StringComparer.Ordinal);
-            HashSet<int> relieved = ReliefCandidates(situation);
+            HashSet<int> relieved = ReliefCandidates(situation, combatants);
             var dedicatedMedics = combatants.Where(d => d.IsDedicatedMedic && !relieved.Contains(d.Id)).Select(d => d.Id).ToList();
             // Keep dedicated medics in Support during combat whenever at least 1 combat soldier remains.
             bool keepMedicsAsSupport = dedicatedMedics.Count > 0 && combatants.Count > dedicatedMedics.Count;
@@ -395,8 +395,8 @@ namespace RealisticBases.Planning
                 situation.InteriorHostileCells.Count > 0)
             {
                 int responderLimit = Math.Min(situation.InteriorHostileCells.Count,
-                    Math.Max(1, (situation.Defenders.Count + 1) / 2));
-                foreach (DefenderCandidate responder in situation.Defenders
+                    Math.Max(1, (combatants.Count + 1) / 2));
+                foreach (DefenderCandidate responder in combatants
                     .Where(d => !relieved.Contains(d.Id) && !routineSupport.Contains(d.Id) && !crews.ContainsKey(d.Id) &&
                         !d.NeedsFood && !d.NeedsTending && d.WeaponRange > 0 && d.RestLevel >= 0.2f)
                     .OrderByDescending(d => d.WeaponClass == DefenderWeaponClass.LongRanged)
@@ -409,12 +409,12 @@ namespace RealisticBases.Planning
             validPosts = validPosts.Where(p => !p.Mortar || occupied.Contains(p.Id)).ToList();
             DefenderCandidate mobileReserve = state == GarrisonState.InnerFallback ||
                 routineSupport.Count > 0 ||
-                situation.Defenders.Count(d => !d.NeedsRelief) < 5 ? null : situation.Defenders
+                combatants.Count(d => !d.NeedsRelief) < 5 ? null : combatants
                 .Where(d => !crews.ContainsKey(d.Id) && !routineSupport.Contains(d.Id) && !d.NeedsRelief &&
                     d.WeaponClass != DefenderWeaponClass.Melee)
                 .OrderBy(d => d.WeaponClass == DefenderWeaponClass.LongRanged)
                 .ThenBy(d => d.WeaponRange).ThenBy(d => d.Id).FirstOrDefault();
-            if (mobileReserve != null && situation.Defenders.Count(d => !d.NeedsRelief &&
+            if (mobileReserve != null && combatants.Count(d => !d.NeedsRelief &&
                 d.WeaponClass != DefenderWeaponClass.Melee && !crews.ContainsKey(d.Id)) < 3)
                 mobileReserve = null;
             bool UrgentFieldFallback(DefenderCandidate defender, DefensivePost previous) =>
@@ -427,7 +427,7 @@ namespace RealisticBases.Planning
             // it, so the pack does not reshuffle within the side.
             var held = new Dictionary<int, DefensivePost>();
             if (situation.ThreatenedSector.Length > 0)
-                foreach (DefenderCandidate defender in situation.Defenders.Where(d => !relieved.Contains(d.Id) &&
+                foreach (DefenderCandidate defender in combatants.Where(d => !relieved.Contains(d.Id) &&
                     !routineSupport.Contains(d.Id) && !crews.ContainsKey(d.Id) && !interiorResponders.Contains(d.Id) &&
                     d.Id != mobileReserve?.Id))
                 {
@@ -610,7 +610,7 @@ namespace RealisticBases.Planning
                 // A sleeper keeps its bed unless a waiting defender is
                 // SleeperHoldBand more tired; the most tired go next.
                 int sleepers = Math.Min(offDuty.Count, Math.Max(Math.Max(1, offDuty.Count / 2),
-                    (situation.Defenders.Count + 2) / 3));
+                    (activeStandby.Count + 2) / 3));
                 foreach (DefenderCandidate d in offDuty.Where(d => d.NeedsRest && !relieved.Contains(d.Id))
                     .OrderBy(d => d.RestLevel - (d.PreviousRole == GarrisonRole.NeedsRelief ? SleeperHoldBand : 0f))
                     .ThenBy(d => d.Id)
@@ -661,7 +661,7 @@ namespace RealisticBases.Planning
                 // and in watch the rested crew first.
                 if (situation.Defenders.Count(d => d.IsCombatant && !d.NeedsFood && !d.NeedsTending &&
                     !support.Contains(d.Id) && !crews.ContainsKey(d.Id)) <= (crews.Count == 0 ? 1 : 2)) break;
-                DefenderCandidate crew = situation.Defenders.Where(d => !support.Contains(d.Id) &&
+                DefenderCandidate crew = situation.Defenders.Where(d => d.IsCombatant && !support.Contains(d.Id) &&
                     !crews.ContainsKey(d.Id) && !d.NeedsFood && !d.NeedsTending && Compatible(d, mortarPost))
                     .OrderByDescending(d => AwakeScore(d) >= 0.35f)
                     .ThenBy(d => d.PreviousPostId == mortarPost.Id ? 0 : 1)
@@ -686,15 +686,15 @@ namespace RealisticBases.Planning
         }
 
         // Under assault nobody is relieved to sleep; food and tending still are.
-        private static HashSet<int> ReliefCandidates(GarrisonSituation situation)
+        private static HashSet<int> ReliefCandidates(GarrisonSituation situation, IReadOnlyList<DefenderCandidate> combatants)
         {
             if (!situation.NeedsRouteSafe) return new HashSet<int>();
             // Unstaffed geometric options do not increase the real garrison.
             // Even if everybody is hungry, release a bounded rotating subset
             // rather than deadlocking until all healthy candidates disappear.
-            int minimumOnDuty = Math.Min(2, Math.Max(1, situation.Defenders.Count / 2));
-            int capacity = Math.Max(0, situation.Defenders.Count - minimumOnDuty);
-            return new HashSet<int>(situation.Defenders.Where(d => d.NeedsFood || d.NeedsTending)
+            int minimumOnDuty = Math.Min(2, Math.Max(1, combatants.Count / 2));
+            int capacity = Math.Max(0, combatants.Count - minimumOnDuty);
+            return new HashSet<int>(combatants.Where(d => d.NeedsFood || d.NeedsTending)
                 .OrderByDescending(d => d.NeedsFood).ThenByDescending(d => d.NeedsTending)
                 .ThenByDescending(d => d.PreviousRole == GarrisonRole.NeedsRelief)
                 .ThenBy(d => d.Id).Take(capacity).Select(d => d.Id));

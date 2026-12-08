@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using HarmonyLib;
+using RealisticBases.Integration;
 using RimWorld;
 using UnityEngine;
 using Verse;
@@ -17,11 +18,11 @@ namespace RealisticBasesHSK
         {
             if (map == null || faction == null) return string.Empty;
 
-            int minedAndDrills = DepleteInteriorOreAndPlaceDrills(map, faction, tech, grid);
-            List<ThingDef> sownCrops = DiversifyFarmsAndLighting(map, faction, tech, out int farmChanges);
+            int minedAndDrills = DepleteInteriorOreAndPlaceDrills(map, faction, tech, grid, out float drillWatts);
+            List<ThingDef> sownCrops = DiversifyFarmsAndLighting(map, faction, tech, rooms, out int farmChanges, ref drillWatts);
             int foodStacks = DiversifyFoodInFreezersAndDining(map, faction, tech, rooms);
             int chestLoot = FillStorageChestsAndCrates(map, faction, tech, rooms, sownCrops);
-            int robots = SpawnRobotsSpacerPlus(map, faction, tech, rooms);
+            int robots = SpawnRobotsSpacerPlus(map, faction, tech, rooms, drillWatts);
 
             if (minedAndDrills + farmChanges + foodStacks + chestLoot + robots > 0)
                 map.powerNetManager?.UpdatePowerNetsAndConnections_First();
@@ -31,8 +32,9 @@ namespace RealisticBasesHSK
 
         // Depletes unmined Mineable* veins inside Medieval+ bases (replacing roof-critical/perimeter veins
         // with stone walls so perimeter & thick rock roofs stay intact) and places DeepDrills + Stool/Chair on Industrial+.
-        private static int DepleteInteriorOreAndPlaceDrills(Map map, Faction faction, TechLevel tech, FortGrid grid)
+        private static int DepleteInteriorOreAndPlaceDrills(Map map, Faction faction, TechLevel tech, FortGrid grid, out float addedWatts)
         {
+            addedWatts = 0f;
             if (grid == null || tech < TechLevel.Medieval) return 0;
 
             int changed = 0;
@@ -44,6 +46,9 @@ namespace RealisticBasesHSK
                 ?? TerrainDefOf.Gravel;
 
             var openDrillCandidates = new List<IntVec3>();
+            HashSet<IntVec3> preQueuedCollapses = map.roofCollapseBuffer != null
+                ? new HashSet<IntVec3>(map.roofCollapseBuffer.CellsMarkedToCollapse)
+                : null;
 
             // 1. Scan inside FortGrid interior (inset by 2 cells from FortGrid border so outer mountain walls stay natural).
             for (int z = grid.MinZ + 2; z <= grid.MaxZ - 2; z++)
@@ -85,9 +90,10 @@ namespace RealisticBasesHSK
 
                     RoofDef roof = map.roofGrid.RoofAt(c);
                     bool thickRoof = roof != null && roof.isThickRoof;
+                    bool roofNeedsHolder = roof != null && !RoofCollapseUtility.WithinRangeOfRoofHolder(c, map);
 
                     ed.Destroy(DestroyMode.Vanish);
-                    if (touchesWildOutside || thickRoof || supportNeighbors >= 3)
+                    if (touchesWildOutside || thickRoof || roofNeedsHolder || supportNeighbors >= 3)
                     {
                         // Replace with stone Wall so rooms stay sealed and thick roofs never collapse.
                         Thing wall = ThingMaker.MakeThing(ThingDefOf.Wall, wallStuff);
@@ -101,6 +107,16 @@ namespace RealisticBasesHSK
                         openDrillCandidates.Add(c);
                     }
                     changed++;
+                }
+            }
+
+            if (changed > 0 && map.roofCollapseBuffer != null && preQueuedCollapses != null)
+            {
+                List<IntVec3> marked = map.roofCollapseBuffer.CellsMarkedToCollapse;
+                for (int i = marked.Count - 1; i >= 0; i--)
+                {
+                    if (!preQueuedCollapses.Contains(marked[i]))
+                        marked.RemoveAt(i);
                 }
             }
 
@@ -137,12 +153,12 @@ namespace RealisticBasesHSK
                     }
 
                     string[] oreNames = tech >= TechLevel.Spacer
-                        ? new[] { "Titanium", "Iron", "Gold", "Uranium", "Copper" }
+                        ? new[] { "Ilmenite", "Iron", "Gold", "Uranium", "Copper" }
                         : new[] { "Iron", "Coal", "Copper", "Aluminium" };
 
                     for (int i = 0; i < openDrillCandidates.Count && placedDrills < targetDrills; i += Math.Max(1, openDrillCandidates.Count / 8))
                     {
-                        if (!HskLivingInteriors.HasPowerHeadroom(map, faction, 400f, 350f)) break;
+                        if (!HskLivingInteriors.HasPowerHeadroom(map, faction, addedWatts + 400f, 350f)) break;
                         IntVec3 spot = openDrillCandidates[i];
                         if (!CanPlaceDrillWithSeat(map, spot, drillDef, seatDef, out Rot4 rot, out IntVec3 seatCell)) continue;
 
@@ -179,6 +195,7 @@ namespace RealisticBasesHSK
                             }
                         }
                         placedDrills++;
+                        addedWatts += 400f;
                         changed++;
                     }
                 }
@@ -220,8 +237,9 @@ namespace RealisticBasesHSK
             return false;
         }
 
-        // Splits settlement crops into 3-4 diverse HSK crop strips and installs grow lights on Industrial+.
-        private static List<ThingDef> DiversifyFarmsAndLighting(Map map, Faction faction, TechLevel tech, out int changed)
+        // Splits settlement soil crops into 3-4 diverse HSK crop strips and installs grow lights / SunLamps on Industrial+.
+        private static List<ThingDef> DiversifyFarmsAndLighting(Map map, Faction faction, TechLevel tech,
+            List<ClassifiedRoom> rooms, out int changed, ref float addedWatts)
         {
             changed = 0;
             var usedCrops = new List<ThingDef>();
@@ -245,7 +263,8 @@ namespace RealisticBasesHSK
             if (pool.Count == 0) return usedCrops;
 
             List<Plant> sownPlants = map.listerThings.ThingsInGroup(ThingRequestGroup.Plant)
-                .OfType<Plant>().Where(p => p.sown && !p.Destroyed && p.Position.InBounds(map)).ToList();
+                .OfType<Plant>().Where(p => p.sown && !p.Destroyed && p.Position.InBounds(map)
+                    && !(p.Position.GetEdifice(map) is Building_PlantGrower)).ToList();
             if (sownPlants.Count == 0) return usedCrops;
 
             int minX = sownPlants.Min(p => p.Position.x);
@@ -286,9 +305,34 @@ namespace RealisticBasesHSK
             // Add grow lighting in enclosed hydroponics / greenhouses (SunLamp) or compact LED edge lamps on open fields.
             if (tech >= TechLevel.Industrial)
             {
+                if (rooms != null)
+                {
+                    ThingDef sunLampDef = DefDatabase<ThingDef>.GetNamedSilentFail("SunLamp");
+                    if (sunLampDef != null)
+                    {
+                        foreach (ClassifiedRoom hr in rooms)
+                        {
+                            if (hr.Role != HskRoomRole.Hydroponics) continue;
+                            if (hr.Fixtures.Any(f => f.def == sunLampDef || f.def.defName == "NewHydroponicsBasin")) continue;
+                            if (!HskLivingInteriors.HasPowerHeadroom(map, faction, addedWatts + 2000f, 350f)) break;
+                            IntVec3 centerCell = hr.Cells.FirstOrDefault(c => c.InBounds(map) && c.Standable(map)
+                                && c.GetEdifice(map) == null && c.GetFirstItem(map) == null);
+                            if (centerCell.IsValid)
+                            {
+                                Thing sl = ThingMaker.MakeThing(sunLampDef);
+                                sl.SetFaction(faction);
+                                GenSpawn.Spawn(sl, centerCell, map, Rot4.North);
+                                if (sl.TryGetComp<CompPowerTrader>() is CompPowerTrader pt) pt.PowerOn = true;
+                                addedWatts += 2000f;
+                                changed++;
+                            }
+                        }
+                    }
+                }
+
                 ThingDef edgeLamp = DefDatabase<ThingDef>.GetNamedSilentFail("Lighting_PathLamp")
                     ?? DefDatabase<ThingDef>.GetNamedSilentFail("StandingLampLEDsmall");
-                if (edgeLamp != null && HskLivingInteriors.HasPowerHeadroom(map, faction, 40f, 350f))
+                if (edgeLamp != null && sownPlants.Count > 0 && HskLivingInteriors.HasPowerHeadroom(map, faction, addedWatts + 40f, 350f))
                 {
                     IntVec3 corner1 = new IntVec3(minX, 0, sownPlants.Min(p => p.Position.z));
                     IntVec3 corner2 = new IntVec3(maxX, 0, sownPlants.Max(p => p.Position.z));
@@ -357,7 +401,8 @@ namespace RealisticBasesHSK
                     int itemCount = cellThings.Count(t => t.def.category == ThingCategory.Item);
                     if (itemCount >= shelf.def.building.maxItemsInCell)
                     {
-                        Thing simple = cellThings.FirstOrDefault(t => t.def == ThingDefOf.MealSimple || t.def.defName == "Pemmican");
+                        Thing simple = cellThings.FirstOrDefault(t => (t.def == ThingDefOf.MealSimple || t.def.defName == "Pemmican")
+                            && P5PhysicalSaleStock.Tracked(t) == null && P5ReserveState.AllocationFor(t) == null);
                         if (simple != null && !simple.Destroyed)
                             simple.Destroy(DestroyMode.Vanish);
                         else
@@ -498,7 +543,7 @@ namespace RealisticBasesHSK
         }
 
         // Spawns Misc Robots (Cleaner + optional Hauler) and recharge stations on Spacer/Ultra when Misc Robots is active.
-        private static int SpawnRobotsSpacerPlus(Map map, Faction faction, TechLevel tech, List<ClassifiedRoom> rooms)
+        private static int SpawnRobotsSpacerPlus(Map map, Faction faction, TechLevel tech, List<ClassifiedRoom> rooms, float addedWatts)
         {
             if (tech < TechLevel.Spacer) return 0;
 
@@ -506,34 +551,48 @@ namespace RealisticBasesHSK
             if (cleanerStationDef == null) return 0;
 
             int spawned = 0;
-            if (TrySpawnMiscRobot(map, faction, tech, rooms, cleanerStationDef, "AIRobot_Cleaner"))
+            if (TrySpawnMiscRobot(map, faction, tech, rooms, cleanerStationDef, "AIRobot_Cleaner", addedWatts))
+            {
                 spawned++;
+                addedWatts += 250f;
+            }
 
             if (tech >= TechLevel.Ultra)
             {
                 ThingDef haulerStationDef = DefDatabase<ThingDef>.GetNamedSilentFail("AIRobot_RechargeStation_Hauler");
-                if (haulerStationDef != null && TrySpawnMiscRobot(map, faction, tech, rooms, haulerStationDef, "AIRobot_Hauler"))
+                if (haulerStationDef != null && TrySpawnMiscRobot(map, faction, tech, rooms, haulerStationDef, "AIRobot_Hauler", addedWatts))
                     spawned++;
             }
             return spawned;
         }
 
-        private static bool TrySpawnMiscRobot(Map map, Faction faction, TechLevel tech, List<ClassifiedRoom> rooms, ThingDef stationDef, string robotDefName)
+        private static bool TrySpawnMiscRobot(Map map, Faction faction, TechLevel tech, List<ClassifiedRoom> rooms,
+            ThingDef stationDef, string robotDefName, float addedWatts)
         {
-            if (!HskLivingInteriors.HasPowerHeadroom(map, faction, 250f, 350f)) return false;
-
-            ClassifiedRoom targetRoom = rooms.FirstOrDefault(r => r.Role == HskRoomRole.Storage || r.Role == HskRoomRole.Workshop || r.Role == HskRoomRole.Dining);
-            if (targetRoom == null) return false;
+            if (!HskLivingInteriors.HasPowerHeadroom(map, faction, addedWatts + 250f, 350f)) return false;
 
             IntVec3 spot = IntVec3.Invalid;
-            foreach (IntVec3 c in targetRoom.Cells)
+            Rot4 chosenRot = Rot4.South;
+            Rot4[] rots = { Rot4.South, Rot4.North, Rot4.East, Rot4.West };
+            foreach (ClassifiedRoom targetRoom in rooms.Where(r => r.Role == HskRoomRole.Storage || r.Role == HskRoomRole.Workshop || r.Role == HskRoomRole.Dining))
             {
-                if (!c.InBounds(map) || c.InNoBuildEdgeArea(map) || !c.Standable(map)) continue;
-                if (c.GetEdifice(map) != null || c.GetFirstItem(map) != null || c.GetFirstPawn(map) != null) continue;
-                IntVec3 interact = ThingUtility.InteractionCellWhenAt(stationDef, c, Rot4.South, map);
-                if (!interact.InBounds(map) || !interact.Standable(map) || interact.GetEdifice(map) != null) continue;
-                spot = c;
-                break;
+                foreach (IntVec3 c in targetRoom.Cells)
+                {
+                    if (!c.InBounds(map) || c.InNoBuildEdgeArea(map) || !c.Standable(map)) continue;
+                    if (c.GetEdifice(map) != null || c.GetFirstItem(map) != null || c.GetFirstPawn(map) != null) continue;
+                    for (int r = 0; r < rots.Length; r++)
+                    {
+                        IntVec3 interact = ThingUtility.InteractionCellWhenAt(stationDef, c, rots[r], map);
+                        if (interact.InBounds(map) && interact.Standable(map) && interact.GetEdifice(map) == null)
+                        {
+                            spot = c;
+                            chosenRot = rots[r];
+                            break;
+                        }
+                    }
+                    if (spot.IsValid) break;
+                }
+                if (spot.IsValid) break;
             }
             if (!spot.IsValid) return false;
 
@@ -541,7 +600,7 @@ namespace RealisticBasesHSK
             if (stationDef.MadeFromStuff && stuff == null) return false;
             Thing station = ThingMaker.MakeThing(stationDef, stuff);
             station.SetFaction(faction);
-            GenSpawn.Spawn(station, spot, map, Rot4.South);
+            GenSpawn.Spawn(station, spot, map, chosenRot);
             if (station.TryGetComp<CompPowerTrader>() is CompPowerTrader pt) pt.PowerOn = true;
 
             // Create and link the AIRobot directly via reflection so rechargeStation != null (prevents JobGiver_ExitMapBest).
@@ -570,8 +629,8 @@ namespace RealisticBasesHSK
             if (def == null || !def.MadeFromStuff) return null;
             List<ThingDef> allowed = GenStuff.AllowedStuffsFor(def).ToList();
             var wanted = tech >= TechLevel.Spacer
-                ? new[] { "Plasteel", "TitaniumBar", "Steel", "AluminiumBar", "IronBar" }
-                : new[] { "Steel", "IronBar", "BlocksGranite", "WoodLog" };
+                ? new[] { "Plasteel", "Titanium", "Steel", "AluminiumBar", "CastIron" }
+                : new[] { "Steel", "CastIron", "BlocksGranite", "WoodLog" };
             foreach (string name in wanted)
             {
                 ThingDef s = allowed.FirstOrDefault(a => a.defName == name);

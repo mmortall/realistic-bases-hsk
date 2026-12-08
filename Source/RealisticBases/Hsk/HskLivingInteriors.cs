@@ -28,11 +28,11 @@ namespace RealisticBasesHSK
             // 3. Upgrade Kitchen and Medbay floors to SterileTile / Lino_SterileTile on Industrial+.
             int sterile = EnsureSterileUtilityFloors(map, rooms, tech);
 
-            // 4. Furnish bedrooms/barracks, add carpets/rugs, statues, and paintings.
-            int decor = FurnishBedroomsAndDecor(map, faction, tech, rooms);
-
-            // 5. Install full-base lighting (wall lamps, ceiling lamps, bedroom lamps) + ideology style/darklight.
+            // 4. Install full-base lighting BEFORE furniture so lamps do not consume bedroom floor reserve.
             int lights = InstallBaseAndIdeoLighting(map, faction, tech, rooms);
+
+            // 5. Furnish bedrooms/barracks, add carpets/rugs, statues, and paintings.
+            int decor = FurnishBedroomsAndDecor(map, faction, tech, rooms);
 
             if (bathroomPlaced + lights + decor > 0)
                 map.powerNetManager?.UpdatePowerNetsAndConnections_First();
@@ -128,8 +128,7 @@ namespace RealisticBasesHSK
             // Choose wall, floor, and door defs matching tech level.
             ThingDef wallDef = ThingDefOf.Wall;
             ThingDef wallStuff = PickBuildingStuff(wallDef, tech);
-            ThingDef doorDef = DefDatabase<ThingDef>.GetNamedSilentFail("ToiletStallDoor")
-                ?? (tech >= TechLevel.Spacer ? DefDatabase<ThingDef>.GetNamedSilentFail("Autodoor") : DefDatabase<ThingDef>.GetNamedSilentFail("MDoor"))
+            ThingDef doorDef = (tech >= TechLevel.Spacer ? DefDatabase<ThingDef>.GetNamedSilentFail("Autodoor") : DefDatabase<ThingDef>.GetNamedSilentFail("MDoor"))
                 ?? ThingDefOf.Door;
             ThingDef doorStuff = PickDoorStuff(doorDef, tech);
             TerrainDef bathFloor = (tech >= TechLevel.Spacer
@@ -192,16 +191,16 @@ namespace RealisticBasesHSK
 
             if (SpawnInteriorFixture(map, faction, toiletDef, cToilet1, Rot4.South, tech)) { fixtureNodes.Add(cToilet1); spawned++; }
             if (SpawnInteriorFixture(map, faction, showerDef, cShower, Rot4.South, tech)) { fixtureNodes.Add(cShower); spawned++; }
-            if (basinDef != null && SpawnInteriorFixture(map, faction, basinDef, cBasin, Rot4.East, tech)) { fixtureNodes.Add(cBasin); spawned++; }
+            // BasinStuff interactionCellOffset is (0,0,-1); Rot4.North puts interaction cell at cBasin + South (into door/open row), or Rot4.South at cBasin + North.
+            if (basinDef != null && SpawnInteriorFixture(map, faction, basinDef, cBasin, Rot4.North, tech)) { fixtureNodes.Add(cBasin); spawned++; }
             if (SpawnInteriorFixture(map, faction, toiletDef, cToilet2, Rot4.West, tech)) { fixtureNodes.Add(cToilet2); spawned++; }
 
-            // Place power conduit in bathroom wall so powered fixtures connect if nearby net exists.
+            // Lay PowerConduit along bathroom fixtures and out to any ElectricPump + nearest power net node.
             ThingDef conduitDef = ThingDefOf.PowerConduit;
-            if (conduitDef != null && doorCell.GetFirstThing(map, conduitDef) == null)
+            if (conduitDef != null)
             {
-                Thing cd = ThingMaker.MakeThing(conduitDef);
-                cd.SetFaction(faction);
-                GenSpawn.Spawn(cd, doorCell, map, Rot4.North);
+                foreach (IntVec3 pc in new[] { doorCell, cBasin, cToilet1, cShower, cToilet2 })
+                    EnsureConduitAt(map, faction, conduitDef, pc);
             }
 
             // Connect plumbing to existing well/tower/septic or spawn dedicated utility nodes outside.
@@ -230,7 +229,20 @@ namespace RealisticBasesHSK
                 {
                     fixtureNodes.Add(pp);
                     spawned++;
+                    if (conduitDef != null)
+                        LayPipeLine(map, faction, conduitDef, null, doorCell, pp);
                 }
+            }
+            if (conduitDef != null)
+            {
+                Building nearestPowered = map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingArtificial)
+                    .OfType<Building>()
+                    .Where(b => b.Faction == faction && b.Spawned && b.TryGetComp<CompPower>()?.PowerNet != null
+                        && b.Position.DistanceToSquared(doorCell) > 4)
+                    .OrderBy(b => b.Position.DistanceToSquared(doorCell))
+                    .FirstOrDefault();
+                if (nearestPowered != null && nearestPowered.Position.DistanceToSquared(doorCell) <= 35 * 35)
+                    LayPipeLine(map, faction, conduitDef, null, doorCell, nearestPowered.Position);
             }
 
             ThingDef pipeStuff = pipeDef.MadeFromStuff
@@ -471,7 +483,7 @@ namespace RealisticBasesHSK
                 return DefDatabase<ThingDef>.GetNamedSilentFail("WallLamp")
                     ?? DefDatabase<ThingDef>.GetNamedSilentFail("Lighting_WallLight");
             if (prefersDarklight)
-                return DefDatabase<ThingDef>.GetNamedSilentFail("Darktorch");
+                return null; // Darktorch is floor-standing; handled by PickFloorLampDef.
             return DefDatabase<ThingDef>.GetNamedSilentFail("Lighting_WallGlowstone")
                 ?? DefDatabase<ThingDef>.GetNamedSilentFail("TorchWallLamp");
         }
@@ -540,7 +552,7 @@ namespace RealisticBasesHSK
             {
                 CompGlower glower = thing.TryGetComp<CompGlower>();
                 if (glower != null && glower.Props != null && glower.Props.darklightToggle)
-                    glower.Props.overlightRadius = glower.Props.overlightRadius; // Keep existing; RimWorld toggles via Darklight comp/mode if supported.
+                    glower.GlowColor = new ColorInt(DarklightUtility.DefaultDarklight);
             }
         }
 
@@ -578,7 +590,8 @@ namespace RealisticBasesHSK
                     Building wall = wallCell.GetEdifice(map);
                     if (wall == null || wall is Building_Door) continue;
                     if (wall.def.building == null || !wall.def.building.supportsWallAttachments) continue;
-                    if (wall.def != ThingDefOf.Wall && !wall.def.mineable) continue;
+                    // SK.CompRestrictedPlacement requires LinkFlags.Wall (natural rock only has LinkFlags.Rock).
+                    if (wall.def.graphicData == null || (wall.def.graphicData.linkFlags & LinkFlags.Wall) == 0) continue;
 
                     slot = c;
                     awayRot = rot;
@@ -644,7 +657,7 @@ namespace RealisticBasesHSK
             Ideo ideo = ModsConfig.IdeologyActive ? faction.ideos?.PrimaryIdeo : null;
             int placed = 0;
 
-            string[] carpetNames = { "CarpetGreen", "CarpetBlue", "CarpetRed", "CarpetCream", "CarpetGreyDark" };
+            string[] carpetNames = { "CarpetGreen", "CarpetBlue", "CarpetRed", "CarpetCream", "CarpetDark" };
             string[] medRugNames = { "TwoTwoSquareRug", "FutstentRug", "RusticRug_Medium", "OneOneRoundRug" };
             string[] neoRugNames = { "TribeRug", "HayRug", "OneOneRoundRug" };
 
@@ -709,7 +722,8 @@ namespace RealisticBasesHSK
                 if (cr.Role == HskRoomRole.Bedroom || cr.Role == HskRoomRole.Barracks)
                 {
                     int openFloor = CountOpenFloorCells(map, cr);
-                    int minReserveFloor = Math.Max(2, cr.Beds.Count + 1);
+                    int totalSleepSlots = cr.Beds.Sum(b => Math.Max(1, b.SleepingSlotsCount));
+                    int minReserveFloor = Math.Max(2, totalSleepSlots + 1);
 
                     // EndTable beside bed head.
                     ThingDef chosenEndTable = (tech >= TechLevel.Industrial && endTablePower != null && HasPowerHeadroom(map, faction, 20f, 350f))
@@ -905,6 +919,15 @@ namespace RealisticBasesHSK
                 if (things[i] is Plant pl && !pl.sown) pl.Destroy(DestroyMode.Vanish);
         }
 
+        private static void EnsureConduitAt(Map map, Faction faction, ThingDef conduitDef, IntVec3 c)
+        {
+            if (conduitDef == null || !c.InBounds(map) || c.InNoBuildEdgeArea(map)) return;
+            if (c.GetFirstThing(map, conduitDef) != null) return;
+            Thing cd = ThingMaker.MakeThing(conduitDef);
+            cd.SetFaction(faction);
+            GenSpawn.Spawn(cd, c, map, Rot4.North);
+        }
+
         private static ThingDef PickBuildingStuff(ThingDef def, TechLevel tech)
         {
             if (def == null || !def.MadeFromStuff) return null;
@@ -913,7 +936,7 @@ namespace RealisticBasesHSK
             var wanted = new List<string>();
             if (tech >= TechLevel.Spacer) wanted.AddRange(new[] { "Plasteel", "Steel", "Plastic", "BlocksGranite" });
             else if (tech >= TechLevel.Industrial) wanted.AddRange(new[] { "Steel", "ReinforcedConcrete", "Plastic", "BlocksGranite", "WoodLog" });
-            else wanted.AddRange(new[] { "BlocksGranite", "BlocksLimestone", "WoodLog", "IronBar" });
+            else wanted.AddRange(new[] { "BlocksGranite", "BlocksLimestone", "WoodLog", "CastIron" });
             foreach (string name in wanted)
             {
                 ThingDef s = allowed.FirstOrDefault(a => a.defName == name);
@@ -927,8 +950,8 @@ namespace RealisticBasesHSK
             if (doorDef == null || !doorDef.MadeFromStuff) return null;
             List<ThingDef> allowed = GenStuff.AllowedStuffsFor(doorDef).ToList();
             var wanted = tech >= TechLevel.Spacer
-                ? new[] { "Plasteel", "TitaniumBar", "Steel" }
-                : new[] { "Steel", "IronBar", "WoodLog" };
+                ? new[] { "Plasteel", "Titanium", "Steel" }
+                : new[] { "Steel", "CastIron", "WoodLog" };
             foreach (string name in wanted)
             {
                 ThingDef s = allowed.FirstOrDefault(a => a.defName == name);

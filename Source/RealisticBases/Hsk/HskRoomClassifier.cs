@@ -171,7 +171,7 @@ namespace RealisticBasesHSK
                         Building ed = n.GetEdifice(map);
                         if (ed == null || ed.Faction != faction) continue;
                         CompTempControl tc = ed.TryGetComp<CompTempControl>();
-                        if (tc != null && tc.TargetTemperature < 10f && (n + ed.Rotation.FacingCell == c || n - ed.Rotation.FacingCell == c))
+                        if (tc != null && tc.TargetTemperature < 10f && n + ed.Rotation.FacingCell == c)
                         {
                             hasCoolerBelow10 = true;
                             break;
