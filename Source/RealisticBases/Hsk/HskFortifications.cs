@@ -567,6 +567,11 @@ namespace RealisticBasesHSK
             List<IntVec3> storageCells = map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingArtificial)
                 .Where(t => t.Faction == faction && t is Building_Storage)
                 .SelectMany(t => t.OccupiedRect().Cells).Distinct().ToList();
+            List<Building> allEdifices = map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingArtificial)
+                .OfType<Building>().Where(b => b.Faction == faction && b.def.IsEdifice()).ToList();
+            IntVec3 compoundCenter = allEdifices.Count > 0
+                ? new IntVec3((int)allEdifices.Average(b => b.Position.x), 0, (int)allEdifices.Average(b => b.Position.z))
+                : map.Center;
 
             // Keep ~1/3 as mini-turrets for close-in volume of fire; upgrade the rest to heavy/spacer HSK turrets.
             int toUpgrade = Math.Max(1, (minis.Count * 2) / 3);
@@ -629,11 +634,41 @@ namespace RealisticBasesHSK
                 Thing spawned = ThingMaker.MakeThing(chosen, stuff);
                 spawned.SetFaction(faction);
                 GenSpawn.Spawn(spawned, pos, map, rot);
+                if (chosen.size.x > 1 || chosen.size.z > 1)
+                    RebuildHeavyTurretCover(map, faction, spawned as Building, compoundCenter);
                 ammoProvider.TrySupplyTurret(spawned, map, settlement, storageCells, null);
                 if (net != null) headroomByNet[net] = headroom - chosenDelta;
                 upgraded++;
             }
             return upgraded;
+        }
+
+        // Rebuilds clean 3-sided Barricade/Sandbags cover around an expanded 2x2 heavy turret,
+        // leaving the base-facing rear side open so defenders can walk straight up to reload it.
+        private static void RebuildHeavyTurretCover(Map map, Faction faction, Building turret, IntVec3 compoundCenter)
+        {
+            if (turret == null || !turret.Spawned) return;
+            ThingDef coverDef = DefDatabase<ThingDef>.GetNamedSilentFail("Barricade") ?? DefDatabase<ThingDef>.GetNamedSilentFail("Sandbags");
+            if (coverDef == null) return;
+            ThingDef coverStuff = coverDef.MadeFromStuff ? StrongStuff(coverDef, faction) : null;
+            CellRect rect = turret.OccupiedRect();
+            IntVec3 rearDir = InwardStep(turret.Position, compoundCenter);
+
+            foreach (IntVec3 c in GenAdj.CellsAdjacentCardinal(turret))
+            {
+                if (!c.InBounds(map) || c.InNoBuildEdgeArea(map) || rect.Contains(c)) continue;
+                // Keep the rear side facing the base open for pawn approach/reloading!
+                if (rearDir.x != 0 && Math.Sign(c.x - turret.Position.x) == Math.Sign(rearDir.x)) continue;
+                if (rearDir.z != 0 && Math.Sign(c.z - turret.Position.z) == Math.Sign(rearDir.z)) continue;
+                if (!c.Standable(map) || c.GetEdifice(map) != null || c.GetFirstPawn(map) != null || c.GetTerrain(map).IsWater) continue;
+                if (!c.SupportsStructureType(map, coverDef.terrainAffordanceNeeded)) continue;
+                List<Thing> things = c.GetThingList(map);
+                for (int ti = things.Count - 1; ti >= 0; ti--)
+                    if (things[ti] is Plant p && !p.sown) p.Destroy(DestroyMode.Vanish);
+                Thing cov = ThingMaker.MakeThing(coverDef, coverStuff);
+                cov.SetFaction(faction);
+                GenSpawn.Spawn(cov, c, map, Rot4.North);
+            }
         }
 
         private static bool IsClearableCover(Building b)
@@ -1527,7 +1562,11 @@ namespace RealisticBasesHSK
                 added |= TryWearFromPool(p, bootsDefs, i, tech);
                 added |= TryWearFromPool(p, armorDefs, i, tech);
                 added |= TryWearFromPool(p, helmetDefs, i, tech);
-                if (added) geared++;
+                if (added)
+                {
+                    p.Drawer?.renderer?.SetAllGraphicsDirty();
+                    geared++;
+                }
             }
             return geared;
         }
@@ -1547,8 +1586,12 @@ namespace RealisticBasesHSK
                 List<Apparel> worn = pawn.apparel.WornApparel;
                 for (int wi = worn.Count - 1; wi >= 0; wi--)
                 {
-                    if (!ApparelUtility.CanWearTogether(def, worn[wi].def, pawn.RaceProps.body))
-                        pawn.apparel.Remove(worn[wi]);
+                    Apparel old = worn[wi];
+                    if (!ApparelUtility.CanWearTogether(def, old.def, pawn.RaceProps.body))
+                    {
+                        pawn.apparel.Remove(old);
+                        if (!old.Destroyed) old.Destroy();
+                    }
                 }
                 pawn.apparel.Wear(ap, dropReplacedApparel: false);
                 return true;
