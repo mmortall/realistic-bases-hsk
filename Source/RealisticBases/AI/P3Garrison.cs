@@ -148,7 +148,7 @@ namespace RealisticBases.AI
         protected override Job TryGiveJob(Pawn pawn) => pawn.Map?.GetComponent<P3GarrisonController>()?.TryGiveHoldJob(pawn);
     }
 
-    public sealed class P3GarrisonController : MapComponent
+    public sealed partial class P3GarrisonController : MapComponent
     {
         private MapParent settlement;
         private Faction faction;
@@ -365,6 +365,7 @@ namespace RealisticBases.AI
         public override void MapComponentTick()
         {
             base.MapComponentTick();
+            TickBreachAndPanic();
             if (assaultProbeUntilTick <= GenTicks.TicksGame || GenTicks.TicksGame % 5 != 0) return;
             foreach (Projectile projectile in map.listerThings.AllThings.OfType<Projectile>())
             {
@@ -660,6 +661,7 @@ namespace RealisticBases.AI
             Scribe_Collections.Look(ref medicPawnIds, "rbMedicPawnIds", LookMode.Value);
             Scribe_Collections.Look(ref workerPawnIds, "rbWorkerPawnIds", LookMode.Value);
             Scribe_Collections.Look(ref patientPawnIds, "rbPatientPawnIds", LookMode.Value);
+            ExposeBreachAndPanicData();
             List<long> retryKeys = null;
             List<int> retryExpiries = null;
             if (Scribe.mode == LoadSaveMode.Saving)
@@ -881,12 +883,13 @@ namespace RealisticBases.AI
                         a.DefenderId + ":" + a.Role + ":" + (a.PostId.Length == 0 ? "none" : a.PostId)).ToArray()));
             }
             if (interiorDangerCells.Count > 0 || wasConceded) CancelUnsafeNoncombatJobs(active);
+            UpdateBreachAndPanic(active, enemies, threat, breached);
             if (force || lastAuditTick < 0 || GenTicks.TicksGame - lastAuditTick >= 600) Audit("periodic");
         }
 
         public bool TargetAllowed(Pawn pawn, Thing target)
         {
-            if (!Controls(pawn) || interiorConceded) return false;
+            if (!Controls(pawn) || interiorConceded || IsSuicideBomber(pawn)) return false;
             bool hostilePawn = target is Pawn hostile && IsActiveHostile(hostile, requireStanding: true);
             if (hostilePawn && compoundRegionCells.Contains(target.Position))
                 return AssignedRole(pawn) == GarrisonRole.InteriorResponder;
@@ -1141,7 +1144,7 @@ namespace RealisticBases.AI
 
         public Job TryGiveHoldJob(Pawn pawn)
         {
-            if (!Controls(pawn)) return null;
+            if (!Controls(pawn) || IsSuicideBomber(pawn)) return null;
             IntVec3 destination = AssignedPost(pawn);
             GarrisonRole role = AssignedRole(pawn);
             if (interiorConceded) return TryGiveWithdrawalJob(pawn);
@@ -1640,6 +1643,7 @@ namespace RealisticBases.AI
                     (pawn.CurJobDef == JobDefOf.Wait_Combat || pawn.CurJobDef == JobDefOf.Wait ||
                         pawn.CurJobDef == JobDefOf.LayDown && !(pawn.CurJob.targetA.Thing is Building_Bed)))
                     pawn.jobs.EndCurrentJob(JobCondition.InterruptForced, startNewJob: false);
+                if (IsSuicideBomber(pawn)) continue;
                 bool keepSleeping = assignment.Role == GarrisonRole.CivilianWorker || assignment.Role == GarrisonRole.SickPatient
                     || (assignment.Role == GarrisonRole.NeedsRelief && (Standby(plan.State) || pawn.health.HasHediffsNeedingTend()));
                 if (pawn.CurJobDef == JobDefOf.LayDown && !keepSleeping)
@@ -1699,10 +1703,12 @@ namespace RealisticBases.AI
 
         public Job TryGiveCivilianJob(Pawn pawn)
         {
-            if (!Controls(pawn)) return null;
+            if (!Controls(pawn) || IsSuicideBomber(pawn)) return null;
             bool threatNow = !Standby(currentState);
             if (threatNow)
             {
+                Job repairOrWall = TryGiveBreachRepairOrWallJob(pawn);
+                if (repairOrWall != null) return repairOrWall;
                 if (!OffDutyCellAllowed(pawn.Position) || !pawn.Position.Roofed(map))
                 {
                     IntVec3 safe = OffDutyRoot(pawn);
@@ -1762,7 +1768,7 @@ namespace RealisticBases.AI
                     currentJob.canUseRangedWeapon = CanFireWhileHolding(pawn);
                     continue;
                 }
-                if (role == GarrisonRole.InteriorResponder || interiorDangerCells.Count == 0) continue;
+                if (role == GarrisonRole.InteriorResponder || interiorDangerCells.Count == 0 || IsSuicideBomber(pawn)) continue;
                 bool combatRole = role == GarrisonRole.RangedPost || role == GarrisonRole.InnerFallback;
                 Pawn hostileTarget = currentJob.targetA.Thing as Pawn;
                 bool pursuing = combatRole && IsActiveHostile(hostileTarget);
