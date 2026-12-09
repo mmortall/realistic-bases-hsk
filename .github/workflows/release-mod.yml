@@ -3,6 +3,7 @@ name: Release Mod (HSK)
 on:
   push:
     branches:
+      - main
       - release
   workflow_dispatch:
 
@@ -43,7 +44,7 @@ jobs:
       - name: Run planner tests
         run: dotnet run --project Source/RealisticBases.PlannerTests/RealisticBases.PlannerTests.csproj -c Release
 
-      - name: Extract mod version
+      - name: Extract mod version & release channel
         id: version
         run: |
           set -euo pipefail
@@ -52,11 +53,27 @@ jobs:
             echo "::error::Failed to extract <modVersion> from About/About.xml"
             exit 1
           fi
-          ZIP_NAME="RealisticBases-HSK-${VERSION}.zip"
+          SHORT_SHA="${GITHUB_SHA::7}"
+          if [ "${GITHUB_REF_NAME}" = "release" ]; then
+            TAG="v${VERSION}"
+            ZIP_NAME="RealisticBases-HSK-${VERSION}.zip"
+            TITLE="Realistic Bases (HSK) ${VERSION}"
+            CHANNEL="release"
+            IS_PRERELEASE="false"
+          else
+            TAG="dev-latest"
+            ZIP_NAME="RealisticBases-HSK-dev.zip"
+            TITLE="Realistic Bases (HSK) Dev Build (${VERSION} @ ${SHORT_SHA})"
+            CHANNEL="dev"
+            IS_PRERELEASE="true"
+          fi
           echo "mod_version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
-          echo "Detected modVersion: ${VERSION} (tag: v${VERSION}, zip: ${ZIP_NAME})"
+          echo "title=${TITLE}" >> "$GITHUB_OUTPUT"
+          echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Channel=${CHANNEL}, modVersion=${VERSION}, tag=${TAG}, zip=${ZIP_NAME}"
 
       - name: Package mod ZIP
         run: |
@@ -82,7 +99,7 @@ jobs:
       - name: Upload mod ZIP artifact
         uses: actions/upload-artifact@v4
         with:
-          name: RealisticBases-HSK-${{ steps.version.outputs.mod_version }}
+          name: RealisticBases-HSK-${{ steps.version.outputs.channel }}-${{ steps.version.outputs.mod_version }}
           path: dist/${{ steps.version.outputs.zip_name }}
           retention-days: 14
           if-no-files-found: error
@@ -94,16 +111,34 @@ jobs:
         run: |
           set -euo pipefail
           TAG="${{ steps.version.outputs.tag }}"
-          VERSION="${{ steps.version.outputs.mod_version }}"
+          TITLE="${{ steps.version.outputs.title }}"
+          IS_PRERELEASE="${{ steps.version.outputs.is_prerelease }}"
           ZIP_PATH="dist/${{ steps.version.outputs.zip_name }}"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release ${TAG} already exists; updating asset ${ZIP_PATH}..."
             gh release upload "$TAG" "$ZIP_PATH" --clobber
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              gh release edit "$TAG" \
+                --target "${{ github.sha }}" \
+                --title "$TITLE" \
+                --prerelease
+            fi
           else
             echo "Creating release ${TAG} with asset ${ZIP_PATH}..."
-            gh release create "$TAG" "$ZIP_PATH" \
-              --target "${{ github.sha }}" \
-              --title "Realistic Bases (HSK) ${VERSION}" \
-              --generate-notes
+            EXTRA_ARGS=""
+            if [ "$IS_PRERELEASE" = "true" ]; then
+              EXTRA_ARGS="--prerelease --notes \"Automated dev build from main (${{ github.sha }}). For stable releases, use the latest tagged release.\""
+              gh release create "$TAG" "$ZIP_PATH" \
+                --target "${{ github.sha }}" \
+                --title "$TITLE" \
+                --prerelease \
+                --notes "Automated dev build from \`main\` (\`${{ github.sha }}\`). For stable releases, use the latest tagged release."
+            else
+              gh release create "$TAG" "$ZIP_PATH" \
+                --target "${{ github.sha }}" \
+                --title "$TITLE" \
+                --latest \
+                --generate-notes
+            fi
           fi
