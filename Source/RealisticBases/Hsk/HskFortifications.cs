@@ -553,6 +553,40 @@ namespace RealisticBasesHSK
             return cleared;
         }
 
+        // Clears factionless ruins/junk/barricades spawned by late GenSteps (e.g. ScatterRuinsSimple at order 750
+        // with ignoreUsedRects=true, AncientFences/AncientJunkClusters at order 960) overlapping compound structures.
+        internal static int ClearCompoundRuins(Map map, Faction faction)
+        {
+            List<Building> factionBuildings = map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingArtificial)
+                .OfType<Building>().Where(b => b.Faction == faction && b.Spawned).ToList();
+            if (factionBuildings.Count < 10) return 0;
+
+            int minX = Math.Max(0, factionBuildings.Min(b => b.Position.x) - 3);
+            int maxX = Math.Min(map.Size.x - 1, factionBuildings.Max(b => b.Position.x) + 3);
+            int minZ = Math.Max(0, factionBuildings.Min(b => b.Position.z) - 3);
+            int maxZ = Math.Min(map.Size.z - 1, factionBuildings.Max(b => b.Position.z) + 3);
+
+            int cleared = 0;
+            for (int x = minX; x <= maxX; x++)
+            {
+                for (int z = minZ; z <= maxZ; z++)
+                {
+                    IntVec3 c = new IntVec3(x, 0, z);
+                    List<Thing> things = c.GetThingList(map);
+                    for (int ti = things.Count - 1; ti >= 0; ti--)
+                    {
+                        if (!(things[ti] is Building b) || !b.Spawned) continue;
+                        if (b.Faction != null) continue;
+                        if (b.def.mineable || b.def.building?.isNaturalRock == true || b.def.IsSmoothed) continue;
+                        if (b.def == ThingDefOf.SteamGeyser) continue;
+                        b.Destroy(DestroyMode.Vanish);
+                        cleared++;
+                    }
+                }
+            }
+            return cleared;
+        }
+
         private static SettlementTechStageLevel TechToStage(TechLevel tech)
         {
             if (tech >= TechLevel.Spacer) return SettlementTechStageLevel.Spacer;

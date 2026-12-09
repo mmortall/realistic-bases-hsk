@@ -181,9 +181,21 @@ namespace RealisticBasesHSK
             if (!(map?.Parent is Settlement) || map.generatorDef?.defName == "SettlementPlatform") return;
             Faction faction = map.ParentFaction;
             if (faction == null || faction.IsPlayer || !faction.def.humanlikeFaction) return;
-            int cleared = HskPostSpawnUpgrades.ClearCompoundPlants(map, faction);
-            if (cleared > 0)
-                Log.Message($"[RealisticBasesHSK] {phase} cleanup cleared {cleared} late-spawned plant(s) on {map.Parent?.Label ?? "settlement"}.");
+            int clearedRuins = HskPostSpawnUpgrades.ClearCompoundRuins(map, faction);
+            int clearedPlants = HskPostSpawnUpgrades.ClearCompoundPlants(map, faction);
+            if (clearedRuins + clearedPlants > 0)
+            {
+                // Mark every cell in the compound dirty for Things+Terrain so MapDrawer rebuilds all affected sections safely.
+                if (map.mapDrawer != null)
+                {
+                    foreach (IntVec3 c in map.AllCells)
+                    {
+                        if ((c.x % 17 == 0) && (c.z % 17 == 0))
+                            map.mapDrawer.MapMeshDirty(c, MapMeshFlagDefOf.Things | MapMeshFlagDefOf.Terrain);
+                    }
+                }
+                Log.Message($"[RealisticBasesHSK] {phase} cleanup cleared {clearedPlants} late-spawned plant(s) and {clearedRuins} ruin(s) on {map.Parent?.Label ?? "settlement"}.");
+            }
         }
     }
 
