@@ -1165,12 +1165,12 @@ namespace RealisticBases.Planning
                 int siteQuota = d == doctrines.Count - 1 ? sitesRemaining : Math.Max(1, sitesRemaining / (doctrines.Count - d));
                 int siteLimit = stats.SitesTried + siteQuota;
                 // Tight explicit harness budgets keep the proven frontage
-                // strategy. Larger ordinary rosters use envelope-first packing
-                // when the configured budget can fund its broader search.
-                bool envelopeStrategy = requirements.Residents >= 9 && !requirements.CompactQuestCamp &&
-                    input.Budget.MaxEvaluations >= 1000000;
+                // strategy. Larger ordinary rosters (or wide-search fallback retries)
+                // use envelope-first packing when the configured budget can fund its broader search.
+                bool envelopeStrategy = (requirements.Residents >= 9 || input.Budget.MaxSites > 10) &&
+                    !requirements.CompactQuestCamp && input.Budget.MaxEvaluations >= 1000000;
                 List<P4BJointSite> paired = jointSites == null ? null : jointSites.Candidates
-                    .Skip(stats.SitesTried).Take(siteQuota).ToList();
+                    .Skip(input.Budget.MaxSites > 10 ? 0 : stats.SitesTried).Take(siteQuota).ToList();
                 List<GridPoint> anchors = paired == null
                     ? fallbackAnchors ?? Anchors(grid, components, doctrine, LayoutSeed.Sub(input.Seed, "site"), siteQuota)
                     : paired.Select(s => s.Anchor).ToList();
@@ -2614,7 +2614,7 @@ namespace RealisticBases.Planning
         private bool TryNearbyStreetStarts()
         {
             if (jointSite == null || recoveringStreetStart) return false;
-            const int radius = 8;
+            int radius = envelopeSearch && input.Budget.MaxSites > 10 ? 24 : 8;
             GridPoint original = anchor;
             bool recovered = false;
             // At most 144 alternative starts. Failed spine construction has
@@ -2623,12 +2623,15 @@ namespace RealisticBases.Planning
                 .SelectMany(x => Enumerable.Range(-radius, 2 * radius + 1)
                     .Where(z => Math.Abs(x) + Math.Abs(z) > 0 && Math.Abs(x) + Math.Abs(z) <= radius)
                     .Select(z => new GridPoint(original.X + x, original.Z + z)))
-                .Where(jointSite.Compound.Contains)
+                .Where(c => jointSite.Compound.Contains(c) && grid.CanPlace(c) &&
+                    (Style.Kind == LayoutStyleKind.Mountain || grid.At(c) == LayoutCellClass.Open))
                 // Different existing attempts try different local starts,
                 // rather than repeating the same closest street after a
                 // later room-pack failure. No additional layout attempts.
-                .OrderBy(c => LayoutSeed.Key(seed, c.X, c.Z, 0))
-                .ThenBy(c => Manhattan(c, original)).ThenBy(c => c);
+                .OrderByDescending(c => envelopeSearch && input.Budget.MaxSites > 10 ? Math.Min(6, grid.OpenClearance[grid.Index(c)]) : 0)
+                .ThenBy(c => LayoutSeed.Key(seed, c.X, c.Z, 0))
+                .ThenBy(c => Manhattan(c, original)).ThenBy(c => c)
+                .Take(envelopeSearch && input.Budget.MaxSites > 10 ? 144 : int.MaxValue);
             recoveringStreetStart = true;
             try
             {

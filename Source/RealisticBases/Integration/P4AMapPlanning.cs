@@ -150,21 +150,26 @@ namespace RealisticBases.Integration
                     if (result.Success && P4BPerimeterDepth.Minimum(terrain, result.Layout) == wallLayers) break;
                     if (wallLayers > 1) layerFallback = result.Success ? "insufficient_perimeter_breach_depth" : result.RejectionCode ?? "plan_rejected";
                 }
-                // Compact-footprint fallback: if a large settlement (e.g. 8-10 residents without shelves)
-                // could not fit on cluttered/mountainous terrain, retry once with a smaller resident count
+                // Compact-footprint + broad-search fallback: if the first pass failed
+                // (e.g. a river/mountain/jungle map or oversized shelf-less Neolithic rooms),
+                // retry once with a compact roster, 24 sites, broad room packing, and 1 wall layer
                 // before falling back to vanilla BaseGen.
-                if (!result.Success && populationBudget != null && requirements.Residents > 5)
+                if (!result.Success && populationBudget != null)
                 {
-                    int compactResidents = Math.Max(4, requirements.Residents - 4);
-                    OrdinarySettlementBudget compactBudget = populationBudget.WithOverride(compactResidents, null, null);
+                    int compactResidents = OrdinarySettlementPopulation.Minimum;
+                    OrdinarySettlementBudget compactBudget = compactResidents == requirements.Residents
+                        ? populationBudget
+                        : populationBudget.WithOverride(compactResidents, null, null);
                     LayoutRequirements compactReq = LayoutRequirements.FromProfile(profile, climate, stage: stage,
                         populationBudget: compactBudget,
                         saleStorageStacks: requirements.SaleStorageStacks,
                         salePerishableStacks: requirements.SalePerishableStacks,
                         retainedStorageStacks: requirements.RetainedStorageStacks,
                         retainedPerishableStacks: requirements.RetainedPerishableStacks);
+                    var wideBudget = new LayoutSearchBudget(maxSites: 24, attemptsPerSite: 4,
+                        maxEvaluations: 1500000, maxCandidatesPerRoom: 3000, maxRepairsPerAttempt: 20, maxRouteNodes: 60000);
                     ProceduralLayoutInput compactInput = new ProceduralLayoutInput(compactReq, terrain, seed, catalog,
-                        new LayoutFortificationReservation(1), resources: resources, plannerDegree: plannerDegree);
+                        new LayoutFortificationReservation(1), budget: wideBudget, resources: resources, plannerDegree: plannerDegree);
                     ProceduralLayoutResult compactResult = ProceduralLayoutPlanner.Plan(compactInput, requireJointSite: true);
                     capturedInputs?.Add(compactInput);
                     capturedResults?.Add(compactResult);
@@ -175,7 +180,7 @@ namespace RealisticBases.Integration
                         populationBudget = compactBudget;
                         input = compactInput;
                         result = compactResult;
-                        layerFallback = "compact_residents_" + compactResidents;
+                        layerFallback = "compact_wide_" + compactResidents;
                     }
                 }
             }

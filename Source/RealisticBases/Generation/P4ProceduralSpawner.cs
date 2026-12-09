@@ -762,6 +762,7 @@ namespace RealisticBases.Generation
                 if (fieldWall != null)
                 {
                     HashSet<IntVec3> defendedCells = new HashSet<IntVec3>(encounter.DefendedCells.Select(ToCell));
+                    HashSet<GridPoint> extraDefendedCells = new HashSet<GridPoint>();
                     int longestPostPath = 0;
                     int viaGatePaths = 0;
                     foreach (GridPoint post in approachDefense?.AllPosts ?? new GridPoint[0])
@@ -769,6 +770,8 @@ namespace RealisticBases.Generation
                         GridPoint gate = encounter.Posts.FirstOrDefault(p => p.Cell.Equals(post) && p.AccessGate.HasValue)?.AccessGate ??
                             fieldWall.OuterGate;
                         int eligibleDefenders = 0;
+                        int reachableDefenders = 0;
+                        List<GridPoint[]> shortNativePaths = new List<GridPoint[]>();
                         List<string> routeDiagnostics = new List<string>();
                         foreach (Pawn pawn in defenders)
                             using (PawnPath path = map.pathFinder.FindPathNow(pawn.Position, ToCell(post),
@@ -776,6 +779,12 @@ namespace RealisticBases.Generation
                             {
                                 IntVec3 firstOutside = path.Found
                                     ? path.NodesReversed.FirstOrDefault(c => !defendedCells.Contains(c)) : IntVec3.Invalid;
+                                if (path.Found && path.NodesReversed.Count <= P3DefenderRoute.MaximumCells)
+                                {
+                                    reachableDefenders++;
+                                    shortNativePaths.Add(path.NodesReversed.AsEnumerable().Reverse()
+                                        .Select(c => new GridPoint(c.x, c.z)).ToArray());
+                                }
                                 IReadOnlyList<GridPoint> NativeRoute(GridPoint from, GridPoint to)
                                 {
                                     using (PawnPath leg = map.pathFinder.FindPathNow(ToCell(from), ToCell(to),
@@ -803,8 +812,31 @@ namespace RealisticBases.Generation
                                     "/via=" + gate);
                             }
                         if (eligibleDefenders < 2)
-                            throw new InvalidOperationException("Outside field post lacks two P3-legal pawn paths: " +
-                                post + " eligible=" + eligibleDefenders + " routes=" + string.Join(";", routeDiagnostics.Take(4)));
+                        {
+                            if (reachableDefenders < 2)
+                                throw new InvalidOperationException("Outside field post lacks two P3-legal pawn paths: " +
+                                    post + " eligible=" + eligibleDefenders + " reachable=" + reachableDefenders +
+                                    " routes=" + string.Join(";", routeDiagnostics.Take(4)));
+                            // Native RimWorld pathfinding (or modded pathing costs) reached the post cleanly
+                            // within MaximumCells while cutting briefly past TransitEnvelope; expand the
+                            // defended cell envelope along those actual native legs so combat pathing stays valid.
+                            foreach (GridPoint c in shortNativePaths.SelectMany(p => p))
+                                extraDefendedCells.Add(c);
+                            P2Log.Message("PROCEDURAL_FIELD_POST_PATH_RELAXED", "map=" + map.uniqueID +
+                                " post=" + post + " eligible=" + eligibleDefenders + " reachable=" + reachableDefenders +
+                                " extraCells=" + extraDefendedCells.Count + " routes=" + string.Join(";", routeDiagnostics.Take(2)));
+                        }
+                    }
+                    if (extraDefendedCells.Count > 0)
+                    {
+                        IReadOnlyList<GridPoint> expanded = encounter.DefendedCells.Concat(extraDefendedCells).Distinct().ToList();
+                        GridRect expandedBounds = new GridRect(expanded.Min(c => c.X), expanded.Min(c => c.Z),
+                            expanded.Max(c => c.X) - expanded.Min(c => c.X) + 1,
+                            expanded.Max(c => c.Z) - expanded.Min(c => c.Z) + 1);
+                        encounter = new EncounterPlan(encounter.BasePlanDigest, encounter.Profile, encounter.Posts,
+                            expandedBounds, encounter.SupportCenter, encounter.InnerFallback, encounter.MortarCell,
+                            encounter.MortarInteractionCell, encounter.MagazineCell, encounter.Supplies, expanded,
+                            encounter.Artillery);
                     }
                     if (fieldWall.Fields.Any(c => map.roofGrid.RoofAt(ToCell(c)) != null ||
                         ToCell(c).GetPlant(map)?.def != crop))
