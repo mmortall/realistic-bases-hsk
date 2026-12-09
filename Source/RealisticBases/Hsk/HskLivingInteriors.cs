@@ -188,53 +188,18 @@ namespace RealisticBasesHSK
             IntVec3 cShower = new IntVec3(origin.x + 3, 0, origin.z + 2);
             IntVec3 cBasin = new IntVec3(origin.x + 1, 0, origin.z + 1);
             IntVec3 cToilet2 = new IntVec3(origin.x + 3, 0, origin.z + 1);
+            fixtureNodes.Add(cToilet1);
+            fixtureNodes.Add(cShower);
+            if (basinDef != null) fixtureNodes.Add(cBasin);
+            fixtureNodes.Add(cToilet2);
 
-            if (SpawnInteriorFixture(map, faction, toiletDef, cToilet1, Rot4.South, tech)) { fixtureNodes.Add(cToilet1); spawned++; }
-            if (SpawnInteriorFixture(map, faction, showerDef, cShower, Rot4.South, tech)) { fixtureNodes.Add(cShower); spawned++; }
-            // BasinStuff interactionCellOffset is (0,0,-1); Rot4.North puts interaction cell at cBasin + South (into door/open row), or Rot4.South at cBasin + North.
-            if (basinDef != null && SpawnInteriorFixture(map, faction, basinDef, cBasin, Rot4.North, tech)) { fixtureNodes.Add(cBasin); spawned++; }
-            if (SpawnInteriorFixture(map, faction, toiletDef, cToilet2, Rot4.West, tech)) { fixtureNodes.Add(cToilet2); spawned++; }
-
-            // Lay PowerConduit along bathroom fixtures and out to any ElectricPump + nearest power net node.
+            // Lay PowerConduit FIRST along bathroom fixtures and nearest power net node.
             ThingDef conduitDef = ThingDefOf.PowerConduit;
             if (conduitDef != null)
             {
                 foreach (IntVec3 pc in new[] { doorCell, cBasin, cToilet1, cShower, cToilet2 })
                     EnsureConduitAt(map, faction, conduitDef, pc);
-            }
 
-            // Connect plumbing to existing well/tower/septic or spawn dedicated utility nodes outside.
-            IntVec3 anchorOut = new IntVec3(origin.x + w / 2, 0, origin.z + h + 1);
-            ThingDef wellDef = DefDatabase<ThingDef>.GetNamedSilentFail("WaterWellInlet");
-            ThingDef pumpDef = DefDatabase<ThingDef>.GetNamedSilentFail("ElectricPump");
-            ThingDef towerDef = DefDatabase<ThingDef>.GetNamedSilentFail("WaterTowerS");
-            ThingDef septicDef = DefDatabase<ThingDef>.GetNamedSilentFail("SewageSepticTank");
-
-            Building existingWell = FindFactionBuilding(map, faction, wellDef);
-            Building existingTower = FindFactionBuilding(map, faction, towerDef);
-            Building existingSeptic = FindFactionBuilding(map, faction, septicDef);
-
-            if (existingWell != null) fixtureNodes.Add(existingWell.Position);
-            else if (TrySpawnOutsideUtility(map, faction, wellDef, anchorOut, grid, out IntVec3 wp)) { fixtureNodes.Add(wp); spawned++; }
-
-            if (existingTower != null) fixtureNodes.Add(existingTower.Position);
-            else if (TrySpawnOutsideUtility(map, faction, towerDef, anchorOut, grid, out IntVec3 tp)) { fixtureNodes.Add(tp); spawned++; }
-
-            if (existingSeptic != null) fixtureNodes.Add(existingSeptic.Position);
-            else if (TrySpawnOutsideUtility(map, faction, septicDef, anchorOut, grid, out IntVec3 sp)) { fixtureNodes.Add(sp); spawned++; }
-
-            if (FindFactionBuilding(map, faction, pumpDef) == null && HasPowerHeadroom(map, faction, 250f, 300f))
-            {
-                if (TrySpawnOutsideUtility(map, faction, pumpDef, anchorOut, grid, out IntVec3 pp))
-                {
-                    fixtureNodes.Add(pp);
-                    spawned++;
-                    if (conduitDef != null)
-                        LayPipeLine(map, faction, conduitDef, null, doorCell, pp);
-                }
-            }
-            if (conduitDef != null)
-            {
                 Building nearestPowered = map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingArtificial)
                     .OfType<Building>()
                     .Where(b => b.Faction == faction && b.Spawned && b.TryGetComp<CompPower>()?.PowerNet != null
@@ -245,11 +210,61 @@ namespace RealisticBasesHSK
                     LayPipeLine(map, faction, conduitDef, null, doorCell, nearestPowered.Position);
             }
 
+            // Connect outside utility nodes FIRST (or locate existing), lay pipes BEFORE spawning fixtures
+            // because DBH sewagePipeHidden can wipe an existing Building_AssignableFixture at the same cell!
+            IntVec3 anchorOut = new IntVec3(origin.x + w / 2, 0, origin.z + h + 1);
+            ThingDef wellDef = DefDatabase<ThingDef>.GetNamedSilentFail("WaterWellInlet");
+            ThingDef pumpDef = DefDatabase<ThingDef>.GetNamedSilentFail("ElectricPump");
+            ThingDef towerDef = DefDatabase<ThingDef>.GetNamedSilentFail("WaterTowerS");
+            ThingDef septicDef = DefDatabase<ThingDef>.GetNamedSilentFail("SewageSepticTank");
+
+            var pendingUtilities = new List<(ThingDef def, IntVec3 pos)>();
+            Building existingWell = FindFactionBuilding(map, faction, wellDef);
+            Building existingTower = FindFactionBuilding(map, faction, towerDef);
+            Building existingSeptic = FindFactionBuilding(map, faction, septicDef);
+
+            if (existingWell != null) fixtureNodes.Add(existingWell.Position);
+            else if (TryFindOutsideUtilitySpot(map, wellDef, anchorOut, grid, pendingUtilities, out IntVec3 wp)) { fixtureNodes.Add(wp); pendingUtilities.Add((wellDef, wp)); }
+
+            if (existingTower != null) fixtureNodes.Add(existingTower.Position);
+            else if (TryFindOutsideUtilitySpot(map, towerDef, anchorOut, grid, pendingUtilities, out IntVec3 tp)) { fixtureNodes.Add(tp); pendingUtilities.Add((towerDef, tp)); }
+
+            if (existingSeptic != null) fixtureNodes.Add(existingSeptic.Position);
+            else if (TryFindOutsideUtilitySpot(map, septicDef, anchorOut, grid, pendingUtilities, out IntVec3 sp)) { fixtureNodes.Add(sp); pendingUtilities.Add((septicDef, sp)); }
+
+            if (FindFactionBuilding(map, faction, pumpDef) == null && HasPowerHeadroom(map, faction, 250f, 300f))
+            {
+                if (TryFindOutsideUtilitySpot(map, pumpDef, anchorOut, grid, pendingUtilities, out IntVec3 pp))
+                {
+                    fixtureNodes.Add(pp);
+                    pendingUtilities.Add((pumpDef, pp));
+                    if (conduitDef != null)
+                        LayPipeLine(map, faction, conduitDef, null, doorCell, pp);
+                }
+            }
+
             ThingDef pipeStuff = pipeDef.MadeFromStuff
                 ? (DefDatabase<ThingDef>.GetNamedSilentFail("Steel") ?? GenStuff.DefaultStuffFor(pipeDef))
                 : null;
             for (int i = 1; i < fixtureNodes.Count; i++)
                 spawned += LayPipeLine(map, faction, pipeDef, pipeStuff, fixtureNodes[i - 1], fixtureNodes[i]);
+
+            // Now spawn all interior fixtures and outside utilities AFTER pipes/conduits so nothing gets wiped!
+            if (SpawnInteriorFixture(map, faction, toiletDef, cToilet1, Rot4.South, tech)) spawned++;
+            if (SpawnInteriorFixture(map, faction, showerDef, cShower, Rot4.South, tech)) spawned++;
+            if (basinDef != null && SpawnInteriorFixture(map, faction, basinDef, cBasin, Rot4.North, tech)) spawned++;
+            if (SpawnInteriorFixture(map, faction, toiletDef, cToilet2, Rot4.West, tech)) spawned++;
+
+            for (int i = 0; i < pendingUtilities.Count; i++)
+            {
+                if (SpawnOutsideUtilityAt(map, faction, pendingUtilities[i].def, pendingUtilities[i].pos))
+                    spawned++;
+            }
+
+            int afterCount = cToilet1.GetThingList(map).Count(x => x.def == toiletDef)
+                + cShower.GetThingList(map).Count(x => x.def == showerDef)
+                + cBasin.GetThingList(map).Count(x => x.def == basinDef);
+            Log.Message($"[RealisticBasesHSK] Bathroom built at {origin} (door={doorCell}): post-plumb alive={afterCount}, cToilet1Things=[{string.Join(",", cToilet1.GetThingList(map).Select(x => x.def.defName))}]");
 
             grid.RefreshFromMap();
             return spawned;
@@ -313,11 +328,12 @@ namespace RealisticBasesHSK
             return true;
         }
 
-        private static bool TrySpawnOutsideUtility(Map map, Faction faction, ThingDef def, IntVec3 near, FortGrid grid, out IntVec3 placedAt)
+        private static bool TryFindOutsideUtilitySpot(Map map, ThingDef def, IntVec3 near, FortGrid grid,
+            List<(ThingDef def, IntVec3 pos)> pending, out IntVec3 placedAt)
         {
             placedAt = IntVec3.Invalid;
             if (def == null) return false;
-            if (!CellFinder.TryFindRandomCellNear(near, map, 12, c =>
+            return CellFinder.TryFindRandomCellNear(near, map, 12, c =>
             {
                 foreach (IntVec3 rc in GenAdj.OccupiedRect(c, Rot4.North, def.size))
                 {
@@ -326,12 +342,19 @@ namespace RealisticBasesHSK
                     if (map.zoneManager?.ZoneAt(rc) is Zone_Growing) return false;
                     if (grid.InGrid(rc) && (grid.ProtectedCell[grid.Idx(rc)] || grid.TurretServiceCells.Contains(rc))) return false;
                     if (!rc.SupportsStructureType(map, def.terrainAffordanceNeeded)) return false;
+                    for (int pi = 0; pi < pending.Count; pi++)
+                    {
+                        foreach (IntVec3 prc in GenAdj.OccupiedRect(pending[pi].pos, Rot4.North, pending[pi].def.size))
+                            if (prc == rc) return false;
+                    }
                 }
                 return true;
-            }, out IntVec3 spot))
-            {
-                return false;
-            }
+            }, out placedAt);
+        }
+
+        private static bool SpawnOutsideUtilityAt(Map map, Faction faction, ThingDef def, IntVec3 spot)
+        {
+            if (def == null || !spot.IsValid) return false;
             foreach (IntVec3 rc in GenAdj.OccupiedRect(spot, Rot4.North, def.size))
                 ClearWildPlantsAt(map, rc);
 
@@ -339,7 +362,6 @@ namespace RealisticBasesHSK
             Thing t = ThingMaker.MakeThing(def, stuff);
             t.SetFaction(faction);
             GenSpawn.Spawn(t, spot, map, Rot4.North);
-            placedAt = spot;
             return true;
         }
 
@@ -350,6 +372,8 @@ namespace RealisticBasesHSK
             void TryLay(IntVec3 c)
             {
                 if (!c.InBounds(map) || c.InNoBuildEdgeArea(map) || c.GetTerrain(map).IsWater) return;
+                // Never spawn a pipe/conduit on top of an existing building (it would wipe DBH fixtures or walls).
+                if (c.GetEdifice(map) != null) return;
                 List<Thing> things = c.GetThingList(map);
                 for (int i = 0; i < things.Count; i++)
                     if (things[i].def == pipeDef) return;

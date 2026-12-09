@@ -152,6 +152,7 @@ namespace RealisticBasesHSK
     public sealed class HskPostMapGenCleanup : MapComponent
     {
         public bool AppliedPostSpawn;
+        public bool CleanedFirstTick;
 
         public HskPostMapGenCleanup(Map map) : base(map) { }
 
@@ -159,17 +160,30 @@ namespace RealisticBasesHSK
         {
             base.ExposeData();
             Scribe_Values.Look(ref AppliedPostSpawn, "appliedPostSpawn", false);
+            Scribe_Values.Look(ref CleanedFirstTick, "cleanedFirstTick", false);
         }
 
         public override void MapGenerated()
         {
             base.MapGenerated();
+            RunPlantCleanup("Post-MapGenerated");
+        }
+
+        public override void MapComponentTick()
+        {
+            if (CleanedFirstTick) return;
+            CleanedFirstTick = true;
+            RunPlantCleanup("First-tick");
+        }
+
+        private void RunPlantCleanup(string phase)
+        {
             if (!(map?.Parent is Settlement) || map.generatorDef?.defName == "SettlementPlatform") return;
             Faction faction = map.ParentFaction;
             if (faction == null || faction.IsPlayer || !faction.def.humanlikeFaction) return;
             int cleared = HskPostSpawnUpgrades.ClearCompoundPlants(map, faction);
             if (cleared > 0)
-                Log.Message($"[RealisticBasesHSK] Post-MapGenerated cleanup cleared {cleared} late-spawned plant(s) on {map.Parent?.Label ?? "settlement"}.");
+                Log.Message($"[RealisticBasesHSK] {phase} cleanup cleared {cleared} late-spawned plant(s) on {map.Parent?.Label ?? "settlement"}.");
         }
     }
 

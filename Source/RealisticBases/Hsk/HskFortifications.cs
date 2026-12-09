@@ -417,6 +417,7 @@ namespace RealisticBasesHSK
             void TryLay(IntVec3 c)
             {
                 if (!c.InBounds(map) || c.InNoBuildEdgeArea(map) || c.GetTerrain(map).IsWater) return;
+                if (c.GetEdifice(map) != null) return;
                 List<Thing> things = c.GetThingList(map);
                 for (int i = 0; i < things.Count; i++)
                     if (things[i].def == pipeDef) return;
@@ -527,13 +528,19 @@ namespace RealisticBasesHSK
                         if (things[ti] is Building) { hasBuilding = true; break; }
                     }
                     bool roofed = c.Roofed(map);
+                    TerrainDef terr = c.GetTerrain(map);
+                    bool pavedOrFloor = terr != null && terr.layerable && terr.defName != "SoilTilled";
+                    Room room = c.GetRoom(map);
+                    bool insideRoom = room != null && !room.PsychologicallyOutdoors && !room.TouchesMapEdge
+                        && !(map.zoneManager?.ZoneAt(c) is Zone_Growing) && !(c.GetEdifice(map) is Building_PlantGrower);
                     for (int ti = things.Count - 1; ti >= 0; ti--)
                     {
-                        if (!(things[ti] is Plant p) || p.sown) continue;
-                        if (!hasBuilding && !roofed && (p.def.defName == "Plant_TreeAnima" || p.def.defName == "Plant_TreeGauranlen" || p.def.defName == "Plant_TreePolux"))
+                        if (!(things[ti] is Plant p)) continue;
+                        if (p.sown && !insideRoom) continue;
+                        if (!hasBuilding && !roofed && !pavedOrFloor && !insideRoom && (p.def.defName == "Plant_TreeAnima" || p.def.defName == "Plant_TreeGauranlen" || p.def.defName == "Plant_TreePolux"))
                             continue;
                         bool isTreeOrTall = p.def.plant?.IsTree == true || p.def.fillPercent >= 0.15f;
-                        if (hasBuilding || roofed || isTreeOrTall)
+                        if (hasBuilding || roofed || pavedOrFloor || insideRoom || isTreeOrTall)
                         {
                             p.Destroy(DestroyMode.Vanish);
                             cleared++;
