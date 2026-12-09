@@ -525,6 +525,7 @@ namespace RealisticBases.AI
             withdrawalThreats.Clear();
             interiorConceded = false;
             garrisonEverDefeated = false;
+            ClearBreachAndPanicState();
             planDigest = null;
             profileId = null;
             mortar = null;
@@ -1607,13 +1608,6 @@ namespace RealisticBases.AI
             assignedDestinations.Clear();
             assignedRoles.Clear();
             assignedTicks.Clear();
-            medicPawnIds.Clear();
-            workerPawnIds.Clear();
-            patientPawnIds.Clear();
-            interiorDangerCells.Clear();
-            withdrawalThreats.Clear();
-            interiorConceded = false;
-            garrisonEverDefeated = false;
             foreach (GarrisonAssignment assignment in plan.Assignments)
             {
                 Pawn pawn = lord.ownedPawns.FirstOrDefault(p => p.thingIDNumber == assignment.DefenderId);

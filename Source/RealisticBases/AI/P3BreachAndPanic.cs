@@ -24,6 +24,17 @@ namespace RealisticBases.AI
         private int lastPanicEvalTick = -1;
         private int emergencyWallPlacedCount;
 
+        private void ClearBreachAndPanicState()
+        {
+            suicideBomberIds.Clear();
+            usedSuicideBreakIds.Clear();
+            fledWorkerIds.Clear();
+            emergencyWallCells.Clear();
+            lastEmergencyWallTick = -1;
+            lastPanicEvalTick = -1;
+            emergencyWallPlacedCount = 0;
+        }
+
         private void ExposeBreachAndPanicData()
         {
             Scribe_Collections.Look(ref suicideBomberIds, "rbSuicideBomberIds", LookMode.Value);
@@ -146,6 +157,36 @@ namespace RealisticBases.AI
                                 Frame newFrame = (Frame)ThingMaker.MakeThing(defToBuild.frameDef, stuff);
                                 newFrame.SetFaction(faction);
                                 GenSpawn.Spawn(newFrame, bpPos, map, bpRot);
+                                // Load staged materials into the frame so FinishFrame can immediately build it.
+                                List<ThingDefCountClass> needed = newFrame.TotalMaterialCost();
+                                if (needed != null && newFrame.resourceContainer != null)
+                                {
+                                    foreach (ThingDefCountClass req in needed)
+                                    {
+                                        if (req?.thingDef == null || req.count <= 0) continue;
+                                        int remaining = req.count;
+                                        // Consume nearby staged stack first if present.
+                                        foreach (IntVec3 near in GenRadial.RadialCellsAround(bpPos, 3f, true))
+                                        {
+                                            if (remaining <= 0 || !near.InBounds(map)) break;
+                                            Thing t = near.GetFirstThing(map, req.thingDef);
+                                            if (t != null && !t.Destroyed)
+                                            {
+                                                int take = Math.Min(remaining, t.stackCount);
+                                                Thing split = t.SplitOff(take);
+                                                if (split.Spawned) split.DeSpawn(DestroyMode.Vanish);
+                                                newFrame.resourceContainer.TryAdd(split);
+                                                remaining -= take;
+                                            }
+                                        }
+                                        if (remaining > 0)
+                                        {
+                                            Thing extra = ThingMaker.MakeThing(req.thingDef);
+                                            extra.stackCount = remaining;
+                                            newFrame.resourceContainer.TryAdd(extra);
+                                        }
+                                    }
+                                }
                                 if (finishWorker != null && finishWorker.HasJobOnThing(pawn, newFrame))
                                 {
                                     Job buildJob = finishWorker.JobOnThing(pawn, newFrame);
@@ -197,7 +238,7 @@ namespace RealisticBases.AI
                     if (AssignedRole(w) != GarrisonRole.CivilianWorker || w.InMentalState || fledWorkerIds.Contains(w.thingIDNumber))
                         continue;
                     JobDef cur = w.CurJobDef;
-                    if (cur == JobDefOf.Wait_Wander || cur == JobDefOf.GotoWander || cur == JobDefOf.Wait)
+                    if (cur == null || cur == JobDefOf.Wait_Wander || cur == JobDefOf.GotoWander || cur == JobDefOf.Wait || cur == JobDefOf.LayDown)
                         w.jobs?.EndCurrentJob(JobCondition.InterruptForced, startNewJob: false);
                 }
             }

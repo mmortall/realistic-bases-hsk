@@ -28,20 +28,16 @@ namespace RealisticBasesHSK
             // 3. Upgrade Kitchen and Medbay floors to SterileTile / Lino_SterileTile on Industrial+.
             int sterile = EnsureSterileUtilityFloors(map, rooms, tech);
 
-            // 3b. Upgrade base roofs (armored hull plating on Spacer/Ultra, sterile/composite on Industrial)
-            //     and install glass skylights or SunLamps over indoor farms/hydroponics.
-            int roofs = UpgradeRoofsAndFarmLighting(map, faction, tech, rooms);
-
             // 4. Install full-base lighting BEFORE furniture so lamps do not consume bedroom floor reserve.
             int lights = InstallBaseAndIdeoLighting(map, faction, tech, rooms);
 
             // 5. Furnish bedrooms/barracks, add carpets/rugs, statues, and paintings.
             int decor = FurnishBedroomsAndDecor(map, faction, tech, rooms);
 
-            if (bathroomPlaced + roofs + lights + decor > 0)
+            if (bathroomPlaced + lights + decor > 0)
                 map.powerNetManager?.UpdatePowerNetsAndConnections_First();
 
-            return $"sterile={sterile}, bath={bathroomPlaced}, roofs={roofs}, lights={lights}, decor={decor}";
+            return $"sterile={sterile}, bath={bathroomPlaced}, lights={lights}, decor={decor}";
         }
 
         // Estimates available power headroom (Watts) across the faction's primary power net.
@@ -1054,7 +1050,7 @@ namespace RealisticBasesHSK
 
         // Upgrades constructed roofs to HSK Stratum armored/sterile/glass roofs by tech level
         // and installs SunLamps in roofed farms/hydroponics when transparent glass roofs cannot be used.
-        private static int UpgradeRoofsAndFarmLighting(Map map, Faction faction, TechLevel tech, List<ClassifiedRoom> rooms)
+        public static int UpgradeRoofsAndFarmLighting(Map map, Faction faction, TechLevel tech, List<ClassifiedRoom> rooms)
         {
             if (tech < TechLevel.Industrial) return 0;
 
