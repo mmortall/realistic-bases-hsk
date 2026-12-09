@@ -19,11 +19,15 @@ namespace RealisticBasesHSK
 
             // 1. Build a dedicated DBH Bathroom/Shower room on Industrial+ (or enclosed latrine on Medieval) if safe space exists.
             int bathroomPlaced = BuildAndPlumbBathroom(map, faction, tech, grid);
+            if (bathroomPlaced > 0) grid?.RefreshFromMap();
 
-            // 2. Classify all enclosed settlement rooms after bathroom creation.
+            // 1b. Build a dedicated glass-roofed hydroponic greenhouse on Spacer/Ultra if none exists yet.
+            int greenhousePlaced = BuildGlassGreenhouse(map, faction, tech, grid);
+
+            // 2. Classify all enclosed settlement rooms after bathroom & greenhouse creation.
             List<ClassifiedRoom> rooms = HskRoomClassifier.ClassifyAll(map, faction);
             if (rooms.Count == 0)
-                return $"sterile=0, bath={bathroomPlaced}, lights=0, decor=0";
+                return $"sterile=0, bath={bathroomPlaced}, greenhouse={greenhousePlaced}, lights=0, decor=0";
 
             // 3. Upgrade Kitchen and Medbay floors to SterileTile / Lino_SterileTile on Industrial+.
             int sterile = EnsureSterileUtilityFloors(map, rooms, tech);
@@ -34,10 +38,10 @@ namespace RealisticBasesHSK
             // 5. Furnish bedrooms/barracks, add carpets/rugs, statues, and paintings.
             int decor = FurnishBedroomsAndDecor(map, faction, tech, rooms);
 
-            if (bathroomPlaced + lights + decor > 0)
+            if (bathroomPlaced + greenhousePlaced + lights + decor > 0)
                 map.powerNetManager?.UpdatePowerNetsAndConnections_First();
 
-            return $"sterile={sterile}, bath={bathroomPlaced}, lights={lights}, decor={decor}";
+            return $"sterile={sterile}, bath={bathroomPlaced}, greenhouse={greenhousePlaced}, lights={lights}, decor={decor}";
         }
 
         // Estimates available power headroom (Watts) across the faction's primary power net.
@@ -1175,6 +1179,184 @@ namespace RealisticBasesHSK
             }
 
             return changed;
+        }
+
+        // Builds a dedicated 6x5 glass-roofed greenhouse with hydroponics basins, heater, and power
+        // on Spacer/Ultra settlements that do not already have indoor hydroponics.
+        private static int BuildGlassGreenhouse(Map map, Faction faction, TechLevel tech, FortGrid grid)
+        {
+            if (grid == null || tech < TechLevel.Spacer) return 0;
+
+            // Skip if settlement already has an indoor plant grower / hydroponics basin.
+            foreach (Building b in map.listerBuildings.allBuildingsNonColonist)
+            {
+                if (b != null && b.Spawned && b.Faction == faction && b is Building_PlantGrower && b.Position.Roofed(map))
+                    return 0;
+            }
+
+            const int w = 6;
+            const int h = 5;
+            IntVec3 origin = FindSafeCourtyardRect(map, grid, w, h);
+            if (!origin.IsValid) return 0;
+
+            // Door on west or east mid-wall (z = origin.z + 2) so central aisle stays 100% clear between 2 rows of basins.
+            bool doorWest = true;
+            IntVec3 doorCell = new IntVec3(origin.x, 0, origin.z + 2);
+            IntVec3 outsideStep = doorCell + IntVec3.West;
+            if (!outsideStep.InBounds(map) || !outsideStep.Standable(map) || outsideStep.GetEdifice(map) != null)
+            {
+                doorWest = false;
+                doorCell = new IntVec3(origin.x + w - 1, 0, origin.z + 2);
+                outsideStep = doorCell + IntVec3.East;
+            }
+            if (!outsideStep.InBounds(map) || !outsideStep.Standable(map) || outsideStep.GetEdifice(map) != null)
+                return 0;
+
+            ThingDef wallDef = ThingDefOf.Wall;
+            ThingDef wallStuff = PickBuildingStuff(wallDef, tech);
+            ThingDef doorDef = DefDatabase<ThingDef>.GetNamedSilentFail("Autodoor") ?? ThingDefOf.Door;
+            ThingDef doorStuff = PickDoorStuff(doorDef, tech);
+            ThingDef conduitDef = DefDatabase<ThingDef>.GetNamedSilentFail("PowerConduit");
+            ThingDef hydroDef = DefDatabase<ThingDef>.GetNamedSilentFail("HydroponicsBasin");
+            ThingDef heaterDef = DefDatabase<ThingDef>.GetNamedSilentFail("Heater");
+            ThingDef sunLampDef = DefDatabase<ThingDef>.GetNamedSilentFail("SunLamp");
+            RoofDef glassRoof = DefDatabase<RoofDef>.GetNamedSilentFail("SolarWeb-Stratum-ReinforcedGlassPanel")
+                ?? DefDatabase<RoofDef>.GetNamedSilentFail("SolarWeb-Stratum-RoofGlass");
+            RoofDef roofToUse = glassRoof ?? RoofDefOf.RoofConstructed;
+            TerrainDef floorDef = DefDatabase<TerrainDef>.GetNamedSilentFail("SterileTile")
+                ?? DefDatabase<TerrainDef>.GetNamedSilentFail("Concrete")
+                ?? TerrainDefOf.MetalTile;
+
+            int spawned = 0;
+            for (int dx = 0; dx < w; dx++)
+            {
+                for (int dz = 0; dz < h; dz++)
+                {
+                    IntVec3 c = new IntVec3(origin.x + dx, 0, origin.z + dz);
+                    bool isPerimeter = dx == 0 || dx == w - 1 || dz == 0 || dz == h - 1;
+                    ClearWildPlantsAt(map, c);
+
+                    if (floorDef != null && c.SupportsStructureType(map, floorDef.terrainAffordanceNeeded))
+                        map.terrainGrid.SetTerrain(c, floorDef);
+
+                    if (map.roofGrid.RoofAt(c) == null || map.roofGrid.RoofAt(c) == RoofDefOf.RoofConstructed)
+                        map.roofGrid.SetRoof(c, roofToUse);
+
+                    if (c == doorCell)
+                    {
+                        Thing d = ThingMaker.MakeThing(doorDef, doorDef.MadeFromStuff ? doorStuff : null);
+                        d.SetFaction(faction);
+                        GenSpawn.Spawn(d, c, map, Rot4.East);
+                        spawned++;
+                    }
+                    else if (isPerimeter)
+                    {
+                        Thing wl = ThingMaker.MakeThing(wallDef, wallDef.MadeFromStuff ? wallStuff : null);
+                        wl.SetFaction(faction);
+                        GenSpawn.Spawn(wl, c, map, Rot4.North);
+                        spawned++;
+                    }
+                }
+            }
+
+            // Lay power conduits along the central aisle and under both growing rows.
+            if (conduitDef != null)
+            {
+                for (int dx = 1; dx <= w - 2; dx++)
+                {
+                    for (int dz = 1; dz <= h - 2; dz++)
+                    {
+                        IntVec3 c = new IntVec3(origin.x + dx, 0, origin.z + dz);
+                        if (c.GetFirstThing(map, conduitDef) == null)
+                        {
+                            Thing cnd = ThingMaker.MakeThing(conduitDef, conduitDef.MadeFromStuff ? PickBuildingStuff(conduitDef, tech) : null);
+                            cnd.SetFaction(faction);
+                            GenSpawn.Spawn(cnd, c, map, Rot4.North);
+                        }
+                    }
+                }
+            }
+
+            // Spawn 2 HydroponicsBasins (north & south rows) and sow crops.
+            ThingDef[] cropDefs = new[]
+            {
+                DefDatabase<ThingDef>.GetNamedSilentFail("Plant_Rice"),
+                DefDatabase<ThingDef>.GetNamedSilentFail("Plant_Healroot") ?? DefDatabase<ThingDef>.GetNamedSilentFail("Plant_Strawberry")
+            };
+            if (hydroDef != null)
+            {
+                int[] rows = new[] { origin.z + 1, origin.z + 3 };
+                for (int ri = 0; ri < rows.Length; ri++)
+                {
+                    int rowZ = rows[ri];
+                    Rot4 basinRot = hydroDef.size.x >= hydroDef.size.z ? Rot4.North : Rot4.East;
+                    IntVec3 basinPos = IntVec3.Invalid;
+                    for (int tryX = origin.x + 1; tryX <= origin.x + w - 2; tryX++)
+                    {
+                        IntVec3 cand = new IntVec3(tryX, 0, rowZ);
+                        CellRect rect = GenAdj.OccupiedRect(cand, basinRot, hydroDef.size);
+                        if (rect.minX >= origin.x + 1 && rect.maxX <= origin.x + w - 2 && rect.minZ == rowZ && rect.maxZ == rowZ)
+                        {
+                            basinPos = cand;
+                            break;
+                        }
+                    }
+                    if (!basinPos.IsValid) continue;
+
+                    Thing basin = ThingMaker.MakeThing(hydroDef, hydroDef.MadeFromStuff ? PickBuildingStuff(hydroDef, tech) : null);
+                    basin.SetFaction(faction);
+                    GenSpawn.Spawn(basin, basinPos, map, basinRot);
+                    if (basin.TryGetComp<CompPowerTrader>() is CompPowerTrader pw)
+                        pw.PowerOn = true;
+                    spawned++;
+
+                    ThingDef crop = cropDefs[ri % cropDefs.Length];
+                    if (basin is Building_PlantGrower grower && crop != null)
+                    {
+                        grower.SetPlantDefToGrow(crop);
+                        foreach (IntVec3 cell in grower.OccupiedRect())
+                        {
+                            if (!cell.InBounds(map) || cell.GetPlant(map) != null) continue;
+                            Plant p = (Plant)ThingMaker.MakeThing(crop);
+                            p.Growth = 0.72f;
+                            p.sown = true;
+                            GenSpawn.Spawn(p, cell, map);
+                        }
+                    }
+                }
+            }
+
+            // Heater at the far end of the central aisle for year-round growing.
+            if (heaterDef != null)
+            {
+                IntVec3 heaterPos = new IntVec3(doorWest ? origin.x + w - 2 : origin.x + 1, 0, origin.z + 2);
+                if (heaterPos.GetEdifice(map) == null)
+                {
+                    Thing ht = ThingMaker.MakeThing(heaterDef, heaterDef.MadeFromStuff ? PickBuildingStuff(heaterDef, tech) : null);
+                    ht.SetFaction(faction);
+                    GenSpawn.Spawn(ht, heaterPos, map, Rot4.North);
+                    if (ht.TryGetComp<CompPowerTrader>() is CompPowerTrader hpw)
+                        hpw.PowerOn = true;
+                    spawned++;
+                }
+            }
+
+            // Fallback SunLamp if no transparent glass roof def is present.
+            if (glassRoof == null && sunLampDef != null)
+            {
+                IntVec3 lampPos = new IntVec3(origin.x + 2, 0, origin.z + 2);
+                if (lampPos.GetEdifice(map) == null)
+                {
+                    Thing sl = ThingMaker.MakeThing(sunLampDef, sunLampDef.MadeFromStuff ? PickBuildingStuff(sunLampDef, tech) : null);
+                    sl.SetFaction(faction);
+                    GenSpawn.Spawn(sl, lampPos, map, Rot4.North);
+                    if (sl.TryGetComp<CompPowerTrader>() is CompPowerTrader spw)
+                        spw.PowerOn = true;
+                    spawned++;
+                }
+            }
+
+            return spawned;
         }
     }
 }
