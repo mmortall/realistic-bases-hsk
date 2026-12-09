@@ -20,6 +20,7 @@ env:
 
 jobs:
   build-and-release:
+    if: "!contains(github.event.head_commit.message, '[skip ci]')"
     name: Build, Test, Package & Release
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -27,6 +28,9 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
 
       - name: Set up .NET SDK
         uses: actions/setup-dotnet@v4
@@ -38,42 +42,83 @@ jobs:
       - name: Display .NET SDK version
         run: dotnet --version
 
-      - name: Build mod (Release)
-        run: dotnet build Source/RealisticBases/RealisticBases.csproj -c Release
-
-      - name: Run planner tests
-        run: dotnet run --project Source/RealisticBases.PlannerTests/RealisticBases.PlannerTests.csproj -c Release
-
-      - name: Extract mod version & release channel
+      - name: Determine version & auto-bump on release
         id: version
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          VERSION=$(grep -Po '(?<=<modVersion>)[^<]+' About/About.xml | head -n 1 | tr -d '\r\n')
-          if [ -z "$VERSION" ]; then
+          BASE_VERSION=$(grep -Po '(?<=<modVersion>)[^<]+' About/About.xml | head -n 1 | tr -d '\r\n')
+          if [ -z "$BASE_VERSION" ]; then
             echo "::error::Failed to extract <modVersion> from About/About.xml"
             exit 1
           fi
-          SHORT_SHA="${GITHUB_SHA::7}"
+
+          VERSION="$BASE_VERSION"
+          BUMPED="false"
           if [ "${GITHUB_REF_NAME}" = "release" ]; then
+            CHANNEL="release"
+            IS_PRERELEASE="false"
+            # Auto-bump patch version (e.g. 0.3.2-hsk -> 0.3.3-hsk) if v<VERSION> already exists.
+            while gh release view "v${VERSION}" >/dev/null 2>&1 || git rev-parse -q --verify "refs/tags/v${VERSION}" >/dev/null 2>&1; do
+              if [[ "$VERSION" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)(.*)$ ]]; then
+                MAJOR="${BASH_REMATCH[1]}"
+                MINOR="${BASH_REMATCH[2]}"
+                PATCH=$((BASH_REMATCH[3] + 1))
+                SUFFIX="${BASH_REMATCH[4]}"
+                VERSION="${MAJOR}.${MINOR}.${PATCH}${SUFFIX}"
+              else
+                echo "::error::Cannot auto-bump non-semver modVersion '${VERSION}'"
+                exit 1
+              fi
+            done
+            if [ "$VERSION" != "$BASE_VERSION" ]; then
+              BUMPED="true"
+              sed -i -E "s|<modVersion>[^<]+</modVersion>|<modVersion>${VERSION}</modVersion>|" About/About.xml
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git add About/About.xml
+              git commit -m "chore: bump version to ${VERSION} [skip ci]"
+            fi
+            TARGET_SHA=$(git rev-parse HEAD)
+            SHORT_SHA="${TARGET_SHA::7}"
             TAG="v${VERSION}"
             ZIP_NAME="RealisticBases-HSK-${VERSION}.zip"
             TITLE="Realistic Bases (HSK) ${VERSION}"
-            CHANNEL="release"
-            IS_PRERELEASE="false"
           else
+            CHANNEL="dev"
+            IS_PRERELEASE="true"
+            TARGET_SHA="${{ github.sha }}"
+            SHORT_SHA="${TARGET_SHA::7}"
             TAG="dev-latest"
             ZIP_NAME="RealisticBases-HSK-dev.zip"
             TITLE="Realistic Bases (HSK) Dev Build (${VERSION} @ ${SHORT_SHA})"
-            CHANNEL="dev"
-            IS_PRERELEASE="true"
           fi
+
+          INFO_VERSION="${VERSION}+${CHANNEL}.${SHORT_SHA}"
           echo "mod_version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "info_version=${INFO_VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
           echo "title=${TITLE}" >> "$GITHUB_OUTPUT"
           echo "channel=${CHANNEL}" >> "$GITHUB_OUTPUT"
           echo "is_prerelease=${IS_PRERELEASE}" >> "$GITHUB_OUTPUT"
-          echo "Channel=${CHANNEL}, modVersion=${VERSION}, tag=${TAG}, zip=${ZIP_NAME}"
+          echo "bumped=${BUMPED}" >> "$GITHUB_OUTPUT"
+          echo "target_sha=${TARGET_SHA}" >> "$GITHUB_OUTPUT"
+          echo "Channel=${CHANNEL}, modVersion=${VERSION} (bumped=${BUMPED}), info=${INFO_VERSION}, tag=${TAG}, zip=${ZIP_NAME}"
+
+      - name: Build mod (Release)
+        run: dotnet build Source/RealisticBases/RealisticBases.csproj -c Release -p:InformationalVersion="${{ steps.version.outputs.info_version }}"
+
+      - name: Run planner tests
+        run: dotnet run --project Source/RealisticBases.PlannerTests/RealisticBases.PlannerTests.csproj -c Release
+
+      - name: Push bumped About.xml to release
+        if: steps.version.outputs.bumped == 'true'
+        run: |
+          set -euo pipefail
+          git push origin HEAD:refs/heads/release
 
       - name: Package mod ZIP
         run: |
@@ -113,6 +158,7 @@ jobs:
           TAG="${{ steps.version.outputs.tag }}"
           TITLE="${{ steps.version.outputs.title }}"
           IS_PRERELEASE="${{ steps.version.outputs.is_prerelease }}"
+          TARGET_SHA="${{ steps.version.outputs.target_sha }}"
           ZIP_PATH="dist/${{ steps.version.outputs.zip_name }}"
 
           if gh release view "$TAG" >/dev/null 2>&1; then
@@ -120,25 +166,42 @@ jobs:
             gh release upload "$TAG" "$ZIP_PATH" --clobber
             if [ "$IS_PRERELEASE" = "true" ]; then
               gh release edit "$TAG" \
-                --target "${{ github.sha }}" \
+                --target "$TARGET_SHA" \
                 --title "$TITLE" \
                 --prerelease
             fi
           else
             echo "Creating release ${TAG} with asset ${ZIP_PATH}..."
-            EXTRA_ARGS=""
             if [ "$IS_PRERELEASE" = "true" ]; then
-              EXTRA_ARGS="--prerelease --notes \"Automated dev build from main (${{ github.sha }}). For stable releases, use the latest tagged release.\""
               gh release create "$TAG" "$ZIP_PATH" \
-                --target "${{ github.sha }}" \
+                --target "$TARGET_SHA" \
                 --title "$TITLE" \
                 --prerelease \
-                --notes "Automated dev build from \`main\` (\`${{ github.sha }}\`). For stable releases, use the latest tagged release."
+                --notes "Automated dev build from \`main\` (\`${TARGET_SHA}\`). For stable releases, use the latest tagged release."
             else
               gh release create "$TAG" "$ZIP_PATH" \
-                --target "${{ github.sha }}" \
+                --target "$TARGET_SHA" \
                 --title "$TITLE" \
                 --latest \
                 --generate-notes
+            fi
+          fi
+
+      - name: Sync bumped version to main
+        if: steps.version.outputs.bumped == 'true'
+        run: |
+          set -euo pipefail
+          VERSION="${{ steps.version.outputs.mod_version }}"
+          git fetch origin main
+          if git merge-base --is-ancestor origin/main "${{ github.sha }}"; then
+            git push origin HEAD:refs/heads/main || true
+          else
+            git checkout -- Assemblies/RealisticBases.dll
+            git checkout -B sync-main origin/main
+            sed -i -E "s|<modVersion>[^<]+</modVersion>|<modVersion>${VERSION}</modVersion>|" About/About.xml
+            if ! git diff --quiet About/About.xml; then
+              git add About/About.xml
+              git commit -m "chore: sync version ${VERSION} from release [skip ci]"
+              git push origin HEAD:refs/heads/main || true
             fi
           fi

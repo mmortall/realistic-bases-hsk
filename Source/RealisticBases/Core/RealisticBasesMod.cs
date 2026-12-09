@@ -36,7 +36,11 @@ namespace RealisticBases.Core
         {
             Settings = GetSettings<RealisticBasesSettings>();
             new Harmony("romangr.realisticbases.p0").PatchAll(typeof(RealisticBasesMod).Assembly);
-            P0Log.Message("BOOT", "assembly loaded; dedicated generator disabled=" + (!Settings.enableP0Generator));
+            string modVersion = content?.ModMetaData?.ModVersion ?? "unknown";
+            string buildInfo = typeof(RealisticBasesMod).Assembly
+                .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
+            P0Log.Message("BOOT", "modVersion=" + modVersion + " build=" + buildInfo +
+                " assembly loaded; dedicated generator disabled=" + (!Settings.enableP0Generator));
         }
 
         public override string SettingsCategory() => "Realistic Bases — P0 probes";

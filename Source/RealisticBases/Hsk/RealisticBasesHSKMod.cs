@@ -22,7 +22,9 @@ namespace RealisticBasesHSK
             RealisticBasesApi.RegisterSizingProvider(new HskSizingProvider());
             RealisticBasesApi.RegisterAmmoProvider(AmmoProvider);
             RealisticBasesApi.RegisterPostSpawnHook(new HskPostSpawnHook());
-            Log.Message("[RealisticBasesHSK] Registered HSK sizing, Combat Extended ammo, and post-spawn hook.");
+            string buildInfo = typeof(RealisticBasesHSKBootstrap).Assembly
+                .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
+            Log.Message($"[RealisticBasesHSK] Registered HSK sizing, Combat Extended ammo, and post-spawn hook (build={buildInfo}).");
         }
     }
 
