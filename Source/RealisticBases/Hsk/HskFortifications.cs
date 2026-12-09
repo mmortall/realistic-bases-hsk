@@ -46,6 +46,7 @@ namespace RealisticBasesHSK
             string rolesSummary = HskGarrisonRoles.Apply(map, settlement, faction, tech, classifiedRooms, ammoProvider);
             int movedAnimals = EjectWildAnimals(map, faction);
             string chokeSummary = HskChokepointMinelayer.Apply(map, faction, tech);
+            string passAuditSummary = FortGrid.RunFinalPassabilityAudit(map, faction, tech);
 
             if (clearedPlants + upgradedWalls + pavedCells + irrigation + upgradedTurrets + embrasures + obstacles + siege + movedAnimals > 0
                 || !string.IsNullOrEmpty(livingSummary) || !string.IsNullOrEmpty(economySummary)
@@ -54,7 +55,7 @@ namespace RealisticBasesHSK
                 map.powerNetManager.UpdatePowerNetsAndConnections_First();
                 PowerAllTurrets(map, faction);
                 map.reachability?.ClearCache();
-                Log.Message($"[RealisticBasesHSK] Post-spawn on {settlement.Label} ({tech}, embrasuresDoctrine={useEmbrasureDoctrine}): clearedPlants={clearedPlants}, walls/doors={upgradedWalls}, paved/plowed={pavedCells}, irrigation={irrigation}, turrets={upgradedTurrets}, embrasures/traps={embrasures}, obstacles={obstacles}, siege={siege}, {livingSummary}, {economySummary}, {rolesSummary}, {chokeSummary}, movedAnimals={movedAnimals}");
+                Log.Message($"[RealisticBasesHSK] Post-spawn on {settlement.Label} ({tech}, embrasuresDoctrine={useEmbrasureDoctrine}): clearedPlants={clearedPlants}, walls/doors={upgradedWalls}, paved/plowed={pavedCells}, irrigation={irrigation}, turrets={upgradedTurrets}, embrasures/traps={embrasures}, obstacles={obstacles}, siege={siege}, {livingSummary}, {economySummary}, {rolesSummary}, {chokeSummary}, {passAuditSummary}, movedAnimals={movedAnimals}");
             }
         }
 

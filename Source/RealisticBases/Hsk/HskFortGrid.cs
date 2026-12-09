@@ -610,5 +610,300 @@ namespace RealisticBasesHSK
             }
             return count >= 10;
         }
+
+        // Final post-v2 passability & enclosure audit: ensures every room (except 1x1 MortarMagazine),
+        // every door, every turret, and every living defender/medic/worker can reach CoreSeeds via PassDoors.
+        public static string RunFinalPassabilityAudit(Map map, Faction faction, TechLevel tech)
+        {
+            FortGrid grid = Build(map, faction);
+            if (grid == null) return "finalPassAudit=skipped";
+
+            bool[] reachable = new bool[grid.Length];
+            bool[] exterior = new bool[grid.Length];
+            int[] pocketId = new int[grid.Length];
+            grid.ComputeCoreReachable(grid.Kinds, reachable);
+            grid.ComputeExterior(grid.Kinds, false, exterior);
+            List<PocketInfo> pockets = grid.FindEnclosedPockets(grid.Kinds, exterior, pocketId);
+
+            ThingDef doorDef = (tech >= TechLevel.Spacer
+                ? DefDatabase<ThingDef>.GetNamedSilentFail("Autodoor")
+                : (tech >= TechLevel.Industrial ? DefDatabase<ThingDef>.GetNamedSilentFail("MDoor") : null))
+                ?? ThingDefOf.Door;
+            ThingDef doorStuff = null;
+            if (doorDef != null && doorDef.MadeFromStuff)
+            {
+                List<ThingDef> allowed = GenStuff.AllowedStuffsFor(doorDef).ToList();
+                var wanted = tech >= TechLevel.Spacer
+                    ? new[] { "Plasteel", "Titanium", "Steel" }
+                    : (tech >= TechLevel.Industrial ? new[] { "Steel", "CastIron", "WoodLog" } : new[] { "WoodLog", "Steel" });
+                doorStuff = wanted.Select(n => allowed.FirstOrDefault(a => a.defName == n)).FirstOrDefault(s => s != null)
+                    ?? GenStuff.DefaultStuffFor(doorDef) ?? allowed.FirstOrDefault();
+            }
+
+            int carvedDoors = 0;
+            // 1. Check every actual enclosed settlement room (via HskRoomClassifier, excluding 1x1 MortarMagazine)
+            //    so unreachable mountain caves/rock crevices outside the compound are never treated as base rooms.
+            //    Iterate multi-pass so nested rooms behind newly opened rooms also get connected.
+            List<ClassifiedRoom> rooms = HskRoomClassifier.ClassifyAll(map, faction);
+            for (int pass = 0; pass < 8; pass++)
+            {
+                int openedThisPass = 0;
+                foreach (ClassifiedRoom cr in rooms)
+                {
+                    if (cr.Role == HskRoomRole.MortarMagazine || cr.Cells.Count <= 1) continue;
+                    bool roomReachable = cr.Cells.Any(c => grid.InGrid(c) && reachable[grid.Idx(c)]
+                        && (grid.Kinds[grid.Idx(c)] == CellKind.Open || grid.Kinds[grid.Idx(c)] == CellKind.FurniturePassable || grid.Kinds[grid.Idx(c)] == CellKind.Door));
+                    if (roomReachable) continue;
+
+                    // Try carving 1 door through a wall (prefer ReplaceableWall -> Embrasure -> Mineable rock)
+                    // bordering both a passable cell of this room and a core-reachable cell.
+                    IntVec3 bestWall = IntVec3.Invalid;
+                    int bestPrio = int.MaxValue;
+                    int bestDist = int.MaxValue;
+                    foreach (IntVec3 c in cr.Cells)
+                    {
+                        if (!grid.InGrid(c)) continue;
+                        CellKind ck = grid.Kinds[grid.Idx(c)];
+                        bool cellPassable = ck == CellKind.Open || ck == CellKind.FurniturePassable;
+                        for (int d = 0; d < 4; d++)
+                        {
+                            IntVec3 w = c + Cardinals[d];
+                            if (!grid.InGrid(w) || w.InNoBuildEdgeArea(map)) continue;
+                            CellKind wk = grid.Kinds[grid.Idx(w)];
+                            int prio;
+                            if (wk == CellKind.ReplaceableWall) prio = 0;
+                            else if (wk == CellKind.Embrasure) prio = 1;
+                            else if (wk == CellKind.ImpassableFixed)
+                            {
+                                Building ed = w.GetEdifice(map);
+                                bool breakable = ed != null && (ed.def == ThingDefOf.Wall || ed.def.mineable || ed.def.building?.isNaturalRock == true || ed.def.IsSmoothed
+                                    || (ed.def.fillPercent >= 0.99f && ed.def.passability == Traversability.Impassable && (ed.Faction == null || ed.Faction == faction) && ed.def.building?.IsTurret != true && ed.TryGetComp<CompTempControl>() == null));
+                                if (!breakable) continue;
+                                prio = (ed.def == ThingDefOf.Wall) ? 2 : 3;
+                            }
+                            else continue;
+
+                            if (!cellPassable) prio += 10;
+
+                            bool touchesReachable = false;
+                            for (int d2 = 0; d2 < 4; d2++)
+                            {
+                                IntVec3 n = w + Cardinals[d2];
+                                if (grid.InGrid(n) && reachable[grid.Idx(n)]) { touchesReachable = true; break; }
+                            }
+                            if (!touchesReachable) continue;
+
+                            int dist2 = w.DistanceToSquared(grid.CompoundCenter);
+                            if (prio < bestPrio || (prio == bestPrio && dist2 < bestDist))
+                            {
+                                bestPrio = prio;
+                                bestDist = dist2;
+                                bestWall = w;
+                            }
+                        }
+                    }
+
+                    if (bestWall.IsValid && doorDef != null && (!doorDef.MadeFromStuff || doorStuff != null))
+                    {
+                        Building existing = bestWall.GetEdifice(map);
+                        RoofDef roof = map.roofGrid.RoofAt(bestWall);
+                        existing?.Destroy(DestroyMode.Vanish);
+                        Thing door = ThingMaker.MakeThing(doorDef, doorDef.MadeFromStuff ? doorStuff : null);
+                        door.SetFaction(faction);
+                        GenSpawn.Spawn(door, bestWall, map, Rot4.North);
+                        if (roof != null && map.roofGrid.RoofAt(bestWall) == null) map.roofGrid.SetRoof(bestWall, roof);
+                        grid.Kinds[grid.Idx(bestWall)] = CellKind.Door;
+                        carvedDoors++;
+                        openedThisPass++;
+                        grid.ComputeCoreReachable(grid.Kinds, reachable);
+                    }
+                    else if (TryCarveTunnelToReachable(grid, map, faction, cr.Cells, reachable, doorDef, doorStuff))
+                    {
+                        carvedDoors++;
+                        openedThisPass++;
+                        grid.ComputeCoreReachable(grid.Kinds, reachable);
+                    }
+                }
+                if (openedThisPass == 0) break;
+            }
+
+            // 2. Also ensure every turret has at least 1 core-reachable cardinal service cell; if blocked by wall/barricade, open a door/step.
+            foreach (Building turret in grid.Turrets)
+            {
+                if (turret == null || !turret.Spawned) continue;
+                bool hasService = Cardinals.Any(d =>
+                {
+                    IntVec3 n = turret.Position + d;
+                    return grid.InGrid(n) && reachable[grid.Idx(n)];
+                });
+                if (hasService) continue;
+
+                foreach (IntVec3 d in Cardinals)
+                {
+                    IntVec3 step = turret.Position + d;
+                    if (!grid.InGrid(step) || step.InNoBuildEdgeArea(map)) continue;
+                    CellKind sk = grid.Kinds[grid.Idx(step)];
+                    if (sk == CellKind.ReplaceableWall || sk == CellKind.Barricade || sk == CellKind.Embrasure)
+                    {
+                        bool adjReach = Cardinals.Any(d2 => grid.InGrid(step + d2) && reachable[grid.Idx(step + d2)]);
+                        if (adjReach)
+                        {
+                            Building ed = step.GetEdifice(map);
+                            RoofDef roof = map.roofGrid.RoofAt(step);
+                            ed?.Destroy(DestroyMode.Vanish);
+                            if (sk == CellKind.ReplaceableWall && doorDef != null && (!doorDef.MadeFromStuff || doorStuff != null))
+                            {
+                                Thing door = ThingMaker.MakeThing(doorDef, doorDef.MadeFromStuff ? doorStuff : null);
+                                door.SetFaction(faction);
+                                GenSpawn.Spawn(door, step, map, Rot4.North);
+                                if (roof != null && map.roofGrid.RoofAt(step) == null) map.roofGrid.SetRoof(step, roof);
+                                grid.Kinds[grid.Idx(step)] = CellKind.Door;
+                                carvedDoors++;
+                            }
+                            else
+                            {
+                                grid.Kinds[grid.Idx(step)] = CellKind.Open;
+                            }
+                            grid.ComputeCoreReachable(grid.Kinds, reachable);
+                            break;
+                        }
+                    }
+                }
+            }
+
+            // 3. Verify all living faction humanlike pawns can reach CoreSeeds (PassDoors).
+            int rescuedPawns = 0;
+            int unreachablePawns = 0;
+            IntVec3 safeAnchor = grid.CoreSeeds.FirstOrDefault(s => grid.InGrid(s) && reachable[grid.Idx(s)]);
+            if (safeAnchor.IsValid)
+            {
+                foreach (Pawn p in map.mapPawns.PawnsInFaction(faction))
+                {
+                    if (p == null || p.Dead || !p.Spawned || !p.RaceProps.Humanlike || p.IsPrisoner || p.HostFaction != null)
+                        continue;
+                    if (grid.InGrid(p.Position) && reachable[grid.Idx(p.Position)]) continue;
+
+                    // If trapped behind a wall/edifice, relocate cleanly onto nearest reachable standable cell.
+                    if (CellFinder.TryFindRandomCellNear(safeAnchor, map, 12,
+                        c => grid.InGrid(c) && reachable[grid.Idx(c)] && c.Standable(map) && c.GetEdifice(map) == null && c.GetFirstPawn(map) == null,
+                        out IntVec3 rescueSpot))
+                    {
+                        p.Position = rescueSpot;
+                        p.Notify_Teleported(endCurrentJob: false, resetTweenedPos: true);
+                        rescuedPawns++;
+                    }
+                    else
+                    {
+                        unreachablePawns++;
+                    }
+                }
+            }
+
+            int unreachableTurrets = grid.Turrets.Count(t => t != null && t.Spawned &&
+                !Cardinals.Any(d => grid.InGrid(t.Position + d) && reachable[grid.Idx(t.Position + d)]));
+            int unreachableRooms = rooms.Count(cr => cr.Role != HskRoomRole.MortarMagazine && cr.Cells.Count > 1
+                && !cr.Cells.Any(c => grid.InGrid(c) && reachable[grid.Idx(c)] && grid.Kinds[grid.Idx(c)] != CellKind.ReplaceableWall));
+
+            return $"finalPassAudit[doorsCarved={carvedDoors}, rescuedPawns={rescuedPawns}, unreachableRooms={unreachableRooms}, unreachableTurrets={unreachableTurrets}, unreachablePawns={unreachablePawns}]";
+        }
+
+        private static bool TryCarveTunnelToReachable(
+            FortGrid grid,
+            Map map,
+            Faction faction,
+            List<IntVec3> roomCells,
+            bool[] reachable,
+            ThingDef doorDef,
+            ThingDef doorStuff)
+        {
+            if (roomCells == null || roomCells.Count == 0 || doorDef == null) return false;
+
+            var parentMap = new Dictionary<int, int>();
+            var depthMap = new Dictionary<int, int>();
+            var q = new Queue<IntVec3>();
+
+            foreach (IntVec3 c in roomCells)
+            {
+                if (!grid.InGrid(c)) continue;
+                int ci = grid.Idx(c);
+                CellKind ck = grid.Kinds[ci];
+                if (ck != CellKind.Open && ck != CellKind.FurniturePassable) continue;
+                if (parentMap.ContainsKey(ci)) continue;
+                parentMap[ci] = -1;
+                depthMap[ci] = 0;
+                q.Enqueue(c);
+            }
+
+            int foundIdx = -1;
+            while (q.Count > 0)
+            {
+                IntVec3 cur = q.Dequeue();
+                int curIdx = grid.Idx(cur);
+                int curDepth = depthMap[curIdx];
+                if (curDepth >= 8) continue;
+
+                for (int d = 0; d < 4; d++)
+                {
+                    IntVec3 nxt = cur + Cardinals[d];
+                    if (!grid.InGrid(nxt) || nxt.InNoBuildEdgeArea(map)) continue;
+                    int ni = grid.Idx(nxt);
+                    if (parentMap.ContainsKey(ni)) continue;
+
+                    if (reachable[ni])
+                    {
+                        parentMap[ni] = curIdx;
+                        foundIdx = ni;
+                        break;
+                    }
+
+                    if (grid.Water[ni]) continue;
+                    CellKind nk = grid.Kinds[ni];
+                    if (nk == CellKind.Turret) continue;
+                    if (nk == CellKind.ImpassableFixed)
+                    {
+                        Building ed = nxt.GetEdifice(map);
+                        bool breakable = ed != null && (ed.def == ThingDefOf.Wall || ed.def.mineable || ed.def.building?.isNaturalRock == true || ed.def.IsSmoothed
+                            || (ed.def.fillPercent >= 0.99f && ed.def.passability == Traversability.Impassable && (ed.Faction == null || ed.Faction == faction) && ed.def.building?.IsTurret != true && ed.TryGetComp<CompTempControl>() == null));
+                        if (!breakable) continue;
+                    }
+
+                    parentMap[ni] = curIdx;
+                    depthMap[ni] = curDepth + 1;
+                    q.Enqueue(nxt);
+                }
+                if (foundIdx >= 0) break;
+            }
+
+            if (foundIdx < 0) return false;
+
+            bool placedDoor = false;
+            int step = parentMap[foundIdx];
+            while (step >= 0 && parentMap.TryGetValue(step, out int prev) && prev >= 0)
+            {
+                IntVec3 cell = grid.CellAt(step);
+                CellKind sk = grid.Kinds[step];
+                if (sk == CellKind.ReplaceableWall || sk == CellKind.Embrasure || sk == CellKind.ImpassableFixed || sk == CellKind.Barricade)
+                {
+                    Building existing = cell.GetEdifice(map);
+                    RoofDef roof = map.roofGrid.RoofAt(cell);
+                    existing?.Destroy(DestroyMode.Vanish);
+                    if (!placedDoor && (!doorDef.MadeFromStuff || doorStuff != null))
+                    {
+                        Thing door = ThingMaker.MakeThing(doorDef, doorDef.MadeFromStuff ? doorStuff : null);
+                        door.SetFaction(faction);
+                        GenSpawn.Spawn(door, cell, map, Rot4.North);
+                        if (roof != null && map.roofGrid.RoofAt(cell) == null) map.roofGrid.SetRoof(cell, roof);
+                        grid.Kinds[step] = CellKind.Door;
+                        placedDoor = true;
+                    }
+                    else
+                    {
+                        grid.Kinds[step] = CellKind.Open;
+                    }
+                }
+                step = prev;
+            }
+            return placedDoor;
+        }
     }
 }
