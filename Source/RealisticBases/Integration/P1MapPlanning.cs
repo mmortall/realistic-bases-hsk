@@ -70,18 +70,23 @@ namespace RealisticBases.Integration
                     TerrainDef terrain = cell.GetTerrain(map);
                     RoofDef roof = map.roofGrid.RoofAt(cell);
                     Building edifice = cell.GetEdifice(map);
+                    bool clearableRuin = IsClearableRuin(edifice);
+                    bool canBuildWall = GenConstruct.CanBuildOnTerrain(ThingDefOf.Wall, cell, map, Rot4.North, null, ThingDefOf.Steel);
+                    bool bridgeable = !canBuildWall && IsBridgeableTerrain(terrain, cell, map);
                     TerrainTraits traits = TerrainTraits.None;
-                    if (cell.Standable(map)) traits |= TerrainTraits.Standable;
-                    if (GenConstruct.CanBuildOnTerrain(ThingDefOf.Wall, cell, map, Rot4.North, null, ThingDefOf.Steel))
+                    if (cell.Standable(map) || (clearableRuin && terrain.passability != Traversability.Impassable) || bridgeable)
+                        traits |= TerrainTraits.Standable;
+                    if (canBuildWall || bridgeable)
                         traits |= TerrainTraits.Buildable;
                     if (roof != null) traits |= TerrainTraits.Roofed;
                     if (roof == RoofDefOf.RoofRockThick) traits |= TerrainTraits.ThickRoof;
-                    if (terrain.IsWater) traits |= TerrainTraits.Water;
+                    if (terrain.IsWater && !bridgeable) traits |= TerrainTraits.Water;
                     if (edifice?.def?.building?.isNaturalRock == true) traits |= TerrainTraits.NaturalRock;
                     if (terrain.fertility >= 0.7f) traits |= TerrainTraits.Fertile;
-                    if (terrain.affordances.Contains(TerrainAffordanceDefOf.Heavy)) traits |= TerrainTraits.SupportsHeavy;
+                    if (terrain.affordances.Contains(TerrainAffordanceDefOf.Heavy) || bridgeable)
+                        traits |= TerrainTraits.SupportsHeavy;
                     if (cell.OnEdge(map)) traits |= TerrainTraits.MapEdge;
-                    if (edifice != null) traits |= TerrainTraits.Occupied;
+                    if (edifice != null && !clearableRuin) traits |= TerrainTraits.Occupied;
                     if (cell.GetPlant(map) != null) traits |= TerrainTraits.ClearablePlant;
                     if (StoneChunkClearance.CanClearAt(cell, map)) traits |= TerrainTraits.ClearableStoneChunk;
                     cells[z * map.Size.x + x] = new TerrainCell(traits, terrain.shortHash, roof?.shortHash ?? 0);
@@ -89,6 +94,54 @@ namespace RealisticBases.Integration
             }
             string sourceVersion = VersionControl.CurrentVersionStringWithRev + ";generator=" + map.generatorDef?.defName;
             return new TerrainSnapshot(map.Size.x, map.Size.z, cells, sourceVersion);
+        }
+
+        public static bool IsClearableRuin(Building edifice)
+        {
+            if (edifice == null || edifice.def == null || !edifice.def.destroyable) return false;
+            if (edifice.def.building?.isNaturalRock == true || edifice.def.building?.isResourceRock == true) return false;
+            if (edifice.def == ThingDefOf.SteamGeyser) return false;
+            if (edifice.Faction != null && edifice.Faction != Faction.OfAncients && edifice.Faction != Faction.OfAncientsHostile) return false;
+            string name = edifice.def.defName ?? string.Empty;
+            return edifice.def == ThingDefOf.Wall || edifice.def.IsDoor ||
+                name.IndexOf("Ancient", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("Urn", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("Column", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
+        public static bool IsBridgeableTerrain(TerrainDef terrain, IntVec3 cell, Map map)
+        {
+            if (terrain == null || terrain.passability == Traversability.Impassable) return false;
+            string name = terrain.defName ?? string.Empty;
+            if (name.IndexOf("Deep", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("Moving", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("Ocean", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("River", StringComparison.OrdinalIgnoreCase) >= 0)
+                return false;
+            if (!terrain.affordances.Contains(TerrainAffordanceDefOf.Bridgeable) &&
+                !terrain.affordances.Contains(TerrainAffordanceDefOf.Light))
+                return false;
+            bool isSoftOrShallow = terrain.IsWater ||
+                name.IndexOf("Mud", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("Marsh", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("SoftSand", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                name.IndexOf("Ice", StringComparison.OrdinalIgnoreCase) >= 0;
+            if (!isSoftOrShallow) return false;
+            if (terrain.IsWater && map != null)
+            {
+                // Keep deep lake shorelines intact; bridge only shallow ponds and marshes.
+                for (int dz = -2; dz <= 2; dz++)
+                    for (int dx = -2; dx <= 2; dx++)
+                    {
+                        IntVec3 n = new IntVec3(cell.x + dx, 0, cell.z + dz);
+                        if (!n.InBounds(map)) continue;
+                        string nName = n.GetTerrain(map)?.defName ?? string.Empty;
+                        if (nName.IndexOf("Deep", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            nName.IndexOf("Moving", StringComparison.OrdinalIgnoreCase) >= 0)
+                            return false;
+                    }
+            }
+            return true;
         }
 
         internal static string Compact(IEnumerable<string> values)

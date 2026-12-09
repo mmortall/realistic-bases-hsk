@@ -113,7 +113,8 @@ namespace RealisticBases.Generation
                     ThingDef def = Require(plan.DefName);
                     GridPoint origin = FindOrigin(def, Rot4.North, plan.Footprint);
                     turretOrigins[plan] = origin;
-                    if (!GenConstruct.CanBuildOnTerrain(def, ToCell(origin), map, Rot4.North))
+                    if (!GenConstruct.CanBuildOnTerrain(def, ToCell(origin), map, Rot4.North) &&
+                        !P1MapPlanner.IsBridgeableTerrain(ToCell(origin).GetTerrain(map), ToCell(origin), map))
                         throw new InvalidOperationException("Turret terrain rejected at " + origin);
                 }
                 foreach (LayoutFixture court in layout.Courts)
@@ -192,7 +193,8 @@ namespace RealisticBases.Generation
                 if (!cell.InBounds(map)) { failure = "spawn_cell_out_of_bounds:" + c; return false; }
                 Building edifice = cell.GetEdifice(map);
                 if (edifice != null && !(layout.Excavation.Contains(c) && edifice.def?.building?.isNaturalRock == true) &&
-                    !(natural.Contains(c) && edifice.def?.building?.isNaturalRock == true))
+                    !(natural.Contains(c) && edifice.def?.building?.isNaturalRock == true) &&
+                    !P1MapPlanner.IsClearableRuin(edifice))
                 { failure = "unowned_edifice_on_spawn_cell:" + c + ":" + edifice.def.defName; return false; }
             }
             foreach (GridPoint c in conduitCells)
@@ -304,8 +306,14 @@ namespace RealisticBases.Generation
                 " smoothedWalls=" + finishPlan.Walls.Count + " import=" + finishPlan.ImportValue +
                 "/" + finishPlan.Allowance + " localWood=" + finishPlan.LocalWood +
                 " omissions=" + string.Join("|", finishPlan.Reasons.Take(8).ToArray()));
+            var clearance = new HashSet<GridPoint>(layout.Enclosure.Concat(structures).Concat(fields).Concat(serviceCells)
+                .Concat(layout.Gates.SelectMany(g => g.OuterVestibule.Concat(g.ExteriorRoute)))
+                .Concat(fieldWall == null ? Enumerable.Empty<GridPoint>() :
+                    layout.JointSite.FieldReservation.Concat(fieldWall.ExteriorPosts).Concat(fieldWall.Access))
+                .Concat(finishPlan.Floors.Keys)
+                .Concat(layout.AllFixtures.Where(f => f.HotCell.HasValue).Select(f => f.HotCell.Value)));
             P4SpawnTransaction tx;
-            try { tx = new P4SpawnTransaction(map, footprint, finishPlan); }
+            try { tx = new P4SpawnTransaction(map, footprint, finishPlan, clearance); }
             catch (Exception ex) { failure = "mutation_preflight_rejected:" + ex.Message; return false; }
             List<Pawn> defenders = new List<Pawn>();
             List<Thing> combatStocks = new List<Thing>();
@@ -323,12 +331,10 @@ namespace RealisticBases.Generation
             try
             {
                 tx.Excavate();
-                var clearance = new HashSet<GridPoint>(layout.Enclosure.Concat(structures).Concat(fields).Concat(serviceCells)
-                    .Concat(layout.Gates.SelectMany(g => g.OuterVestibule.Concat(g.ExteriorRoute)))
-                    .Concat(fieldWall == null ? Enumerable.Empty<GridPoint>() :
-                        layout.JointSite.FieldReservation.Concat(fieldWall.ExteriorPosts).Concat(fieldWall.Access))
-                    .Concat(finishPlan.Floors.Keys)
-                    .Concat(layout.AllFixtures.Where(f => f.HotCell.HasValue).Select(f => f.HotCell.Value)));
+                tx.ClearRuinsAndBridgeSoftTerrain(clearance, out int ruinsCleared, out int cellsBridged);
+                if (ruinsCleared > 0 || cellsBridged > 0)
+                    P2Log.Message("PROCEDURAL_TERRAIN_PREP", "map=" + map.uniqueID + " ruinsCleared=" + ruinsCleared +
+                        " cellsBridged=" + cellsBridged);
                 tx.ClearStoneChunks(clearance);
                 P2Log.Message("PROCEDURAL_CHUNK_CLEARANCE", "map=" + map.uniqueID + " moved=" + tx.MovedChunkCount +
                     " units=" + tx.MovedChunkUnits + " identitiesPreserved=True destinationsOutsideFootprint=True remaining=0");
@@ -1062,7 +1068,8 @@ namespace RealisticBases.Generation
             if (layout.Power == null) return Array.Empty<GridPoint>();
             ThingDef conduitDef = PowerConduitDef(input);
             return P4PowerConduitPlanner.Plan(input, layout,
-                canBuildOnTerrain: c => GenConstruct.CanBuildOnTerrain(conduitDef, ToCell(c), map, Rot4.North));
+                canBuildOnTerrain: c => GenConstruct.CanBuildOnTerrain(conduitDef, ToCell(c), map, Rot4.North) ||
+                    P1MapPlanner.IsBridgeableTerrain(ToCell(c).GetTerrain(map), ToCell(c), map));
         }
 
         private static ThingDef PowerConduitDef(ProceduralLayoutInput input)

@@ -49,6 +49,16 @@ namespace RealisticBases.Generation
             public int Count;
         }
 
+        private sealed class RuinSnapshot
+        {
+            public IntVec3 Cell;
+            public ThingDef Def;
+            public ThingDef Stuff;
+            public Faction Faction;
+            public Rot4 Rotation;
+            public int HitPoints;
+        }
+
         private readonly Map map;
         private readonly TerrainMutationFootprint footprint;
         private readonly List<Thing> owned = new List<Thing>();
@@ -58,6 +68,9 @@ namespace RealisticBases.Generation
         private readonly List<RockSnapshot> smoothed = new List<RockSnapshot>();
         private readonly List<FloorSnapshot> floors = new List<FloorSnapshot>();
         private readonly List<ChunkSnapshot> chunks = new List<ChunkSnapshot>();
+        private readonly List<RuinSnapshot> clearedRuins = new List<RuinSnapshot>();
+        private readonly HashSet<IntVec3> ownedBridgeableCells = new HashSet<IntVec3>();
+        private readonly HashSet<IntVec3> bridgedCells = new HashSet<IntVec3>();
         private readonly Dictionary<IntVec3, RoofDef> roofs = new Dictionary<IntVec3, RoofDef>();
         private readonly string terrainBefore;
         private readonly string terrainLayersBefore;
@@ -69,11 +82,24 @@ namespace RealisticBases.Generation
         private readonly List<IntVec3> roofCollapsesBefore;
         private bool completed;
 
-        public P4SpawnTransaction(Map map, TerrainMutationFootprint footprint, P4CFinishPlan finishes = null)
+        public P4SpawnTransaction(Map map, TerrainMutationFootprint footprint, P4CFinishPlan finishes = null,
+            IEnumerable<GridPoint> bridgeableFootprint = null)
         {
             this.map = map ?? throw new ArgumentNullException(nameof(map));
             this.footprint = footprint ?? throw new ArgumentNullException(nameof(footprint));
             this.finishes = finishes;
+            if (bridgeableFootprint != null)
+            {
+                foreach (GridPoint p in bridgeableFootprint)
+                {
+                    IntVec3 cell = ToCell(p);
+                    if (!cell.InBounds(map)) continue;
+                    TerrainDef t = map.terrainGrid.TerrainAt(cell);
+                    if (t != null && !GenConstruct.CanBuildOnTerrain(ThingDefOf.Wall, cell, map, Rot4.North, null, ThingDefOf.Steel) &&
+                        P1MapPlanner.IsBridgeableTerrain(t, cell, map))
+                        ownedBridgeableCells.Add(cell);
+                }
+            }
             itemsBefore = map.listerThings.AllThings.Where(t => t.def.category == ThingCategory.Item)
                 .ToDictionary(t => t, t => t.stackCount);
             roofCollapsesBefore = new List<IntVec3>(map.roofCollapseBuffer.CellsMarkedToCollapse);
@@ -91,6 +117,7 @@ namespace RealisticBases.Generation
             HashSet<IntVec3> ownedTerrain = new HashSet<IntVec3>(footprint.RoofClearanceCells
                 .Concat(footprint.ConstructedRoofCells).Select(ToCell));
             ownedTerrain.UnionWith(finishes?.Floors.Keys.Select(ToCell) ?? Enumerable.Empty<IntVec3>());
+            ownedTerrain.UnionWith(ownedBridgeableCells);
             unownedTerrainBefore = P0MapAudit.TerrainLayerRoofChecksum(map, ownedTerrain);
             unownedLayers = map.AllCells.Where(c => !ownedTerrain.Contains(c)).ToDictionary(c => c,
                 c => Tuple.Create(map.terrainGrid.TerrainAt(c), map.terrainGrid.UnderTerrainAt(c), map.roofGrid.RoofAt(c)));
@@ -219,6 +246,56 @@ namespace RealisticBases.Generation
                 throw new InvalidOperationException("Post-excavation natural-rock roof support failed");
         }
 
+        public void ClearRuinsAndBridgeSoftTerrain(IEnumerable<GridPoint> cells, out int ruinsCleared, out int cellsBridged)
+        {
+            if (completed) throw new InvalidOperationException("P4 transaction has completed");
+            ruinsCleared = 0;
+            cellsBridged = 0;
+            TerrainDef waterBridge = DefDatabase<TerrainDef>.GetNamedSilentFail("HeavyBridge") ?? TerrainDefOf.Bridge;
+            TerrainDef softFill = TerrainDefOf.Gravel ?? TerrainDefOf.Soil ?? waterBridge;
+            foreach (GridPoint point in cells)
+            {
+                IntVec3 cell = ToCell(point);
+                if (!cell.InBounds(map)) continue;
+                Building edifice = cell.GetEdifice(map);
+                if (P1MapPlanner.IsClearableRuin(edifice))
+                {
+                    clearedRuins.Add(new RuinSnapshot
+                    {
+                        Cell = edifice.Position,
+                        Def = edifice.def,
+                        Stuff = edifice.Stuff,
+                        Faction = edifice.Faction,
+                        Rotation = edifice.Rotation,
+                        HitPoints = edifice.HitPoints
+                    });
+                    edifice.Destroy(DestroyMode.Vanish);
+                    ruinsCleared++;
+                }
+                if (ownedBridgeableCells.Contains(cell) && !bridgedCells.Contains(cell))
+                {
+                    TerrainDef original = map.terrainGrid.TerrainAt(cell);
+                    if (original == null) continue;
+                    string name = original.defName ?? string.Empty;
+                    bool isWaterOrMarsh = original.IsWater || name.IndexOf("Marsh", StringComparison.OrdinalIgnoreCase) >= 0;
+                    TerrainDef target = isWaterOrMarsh ? waterBridge : softFill;
+                    if (target == null || target == original) continue;
+                    FloorSnapshot snapshot = new FloorSnapshot
+                    {
+                        Cell = cell,
+                        Top = original,
+                        Under = map.terrainGrid.UnderTerrainAt(cell)
+                    };
+                    floors.Add(snapshot);
+                    map.terrainGrid.SetTerrain(cell, target);
+                    snapshot.ExpectedTop = map.terrainGrid.TerrainAt(cell);
+                    snapshot.ExpectedUnder = map.terrainGrid.UnderTerrainAt(cell);
+                    bridgedCells.Add(cell);
+                    cellsBridged++;
+                }
+            }
+        }
+
         public void ApplyFloors()
         {
             if (completed) throw new InvalidOperationException("P4 transaction has completed");
@@ -226,6 +303,7 @@ namespace RealisticBases.Generation
                 (IEnumerable<KeyValuePair<GridPoint, string>>)Enumerable.Empty<KeyValuePair<GridPoint, string>>())
             {
                 IntVec3 cell = ToCell(choice.Key);
+                if (bridgedCells.Contains(cell)) continue;
                 TerrainDef target = DefDatabase<TerrainDef>.GetNamedSilentFail(choice.Value);
                 TerrainDef original = map.terrainGrid.TerrainAt(cell);
                 if (target == null || original == null || original.IsWater || original.layerable ||
@@ -291,6 +369,7 @@ namespace RealisticBases.Generation
             HashSet<IntVec3> ownedTerrain = new HashSet<IntVec3>(footprint.RoofClearanceCells
                 .Concat(footprint.ConstructedRoofCells).Select(ToCell));
             ownedTerrain.UnionWith(finishes?.Floors.Keys.Select(ToCell) ?? Enumerable.Empty<IntVec3>());
+            ownedTerrain.UnionWith(ownedBridgeableCells);
             if (unownedTerrainBefore != P0MapAudit.TerrainLayerRoofChecksum(map, ownedTerrain))
                 throw new InvalidOperationException("Unowned terrain layer or roof changed during P4 spawn: " +
                     string.Join(";", unownedLayers.Where(p => p.Value.Item1 != map.terrainGrid.TerrainAt(p.Key) ||
@@ -348,6 +427,17 @@ namespace RealisticBases.Generation
             }
             foreach (KeyValuePair<IntVec3, RoofDef> roof in roofs) map.roofGrid.SetRoof(roof.Key, roof.Value);
             foreach (RockSnapshot rock in rocks.Concat(smoothed)) RestoreSourceTerrain(rock);
+            for (int i = clearedRuins.Count - 1; i >= 0; i--)
+            {
+                RuinSnapshot r = clearedRuins[i];
+                if (r.Cell.GetEdifice(map) == null)
+                {
+                    Thing restored = ThingMaker.MakeThing(r.Def, r.Stuff);
+                    if (r.Faction != null && restored.def.CanHaveFaction) restored.SetFactionDirect(r.Faction);
+                    restored = GenSpawn.Spawn(restored, r.Cell, map, r.Rotation, WipeMode.Vanish);
+                    restored.HitPoints = Math.Min(r.HitPoints, restored.MaxHitPoints);
+                }
+            }
             foreach (ChunkSnapshot chunk in chunks)
             {
                 if (chunk.Thing.Destroyed || !chunk.Thing.Spawned || chunk.Thing.Map != map || chunk.Thing.stackCount != chunk.Count)
