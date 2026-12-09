@@ -28,16 +28,20 @@ namespace RealisticBasesHSK
             // 3. Upgrade Kitchen and Medbay floors to SterileTile / Lino_SterileTile on Industrial+.
             int sterile = EnsureSterileUtilityFloors(map, rooms, tech);
 
+            // 3b. Upgrade base roofs (armored hull plating on Spacer/Ultra, sterile/composite on Industrial)
+            //     and install glass skylights or SunLamps over indoor farms/hydroponics.
+            int roofs = UpgradeRoofsAndFarmLighting(map, faction, tech, rooms);
+
             // 4. Install full-base lighting BEFORE furniture so lamps do not consume bedroom floor reserve.
             int lights = InstallBaseAndIdeoLighting(map, faction, tech, rooms);
 
             // 5. Furnish bedrooms/barracks, add carpets/rugs, statues, and paintings.
             int decor = FurnishBedroomsAndDecor(map, faction, tech, rooms);
 
-            if (bathroomPlaced + lights + decor > 0)
+            if (bathroomPlaced + roofs + lights + decor > 0)
                 map.powerNetManager?.UpdatePowerNetsAndConnections_First();
 
-            return $"sterile={sterile}, bath={bathroomPlaced}, lights={lights}, decor={decor}";
+            return $"sterile={sterile}, bath={bathroomPlaced}, roofs={roofs}, lights={lights}, decor={decor}";
         }
 
         // Estimates available power headroom (Watts) across the faction's primary power net.
@@ -394,14 +398,13 @@ namespace RealisticBasesHSK
             Ideo ideo = ModsConfig.IdeologyActive ? faction.ideos?.PrimaryIdeo : null;
             bool prefersDarklight = PrefersDarklight(ideo);
 
-            // Style existing lamps/torches on the map first.
-            if (ideo != null)
+            // Style existing lamps/torches and verify existing wall lamp orientation first.
+            foreach (Building b in map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingArtificial).OfType<Building>())
             {
-                foreach (Building b in map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingArtificial).OfType<Building>())
-                {
-                    if (b.Faction == faction && b.TryGetComp<CompGlower>() != null)
-                        ApplyIdeoStyleAndDarklight(b, ideo, prefersDarklight);
-                }
+                if (b.Faction != faction) continue;
+                if (ideo != null && b.TryGetComp<CompGlower>() != null)
+                    ApplyIdeoStyleAndDarklight(b, ideo, prefersDarklight);
+                EnsureWallLampOrientation(map, b);
             }
 
             int placed = 0;
@@ -449,9 +452,9 @@ namespace RealisticBasesHSK
 
         private static bool TryPlaceRoomLamp(Map map, Faction faction, TechLevel tech, ClassifiedRoom cr, bool useElectric, Ideo ideo, bool prefersDarklight)
         {
-            // 1. Prefer wall-mounted lamps on valid supportsWallAttachments walls (strictly zero detached wall lights!).
+            // 1. Prefer wall-mounted lamps on valid supportsWallAttachments walls with PlaceWorker-verified cell & rotation.
             ThingDef wallLampDef = PickWallLampDef(tech, useElectric, prefersDarklight);
-            if (wallLampDef != null && TryFindWallAttachmentSlot(map, cr, out IntVec3 wallSlot, out Rot4 awayRot))
+            if (wallLampDef != null && TryFindWallAttachmentSlot(map, wallLampDef, cr, out IntVec3 wallSlot, out Rot4 awayRot))
             {
                 if (SpawnLightThing(map, faction, wallLampDef, wallSlot, awayRot, tech, ideo, prefersDarklight))
                     return true;
@@ -593,12 +596,42 @@ namespace RealisticBasesHSK
             return false;
         }
 
-        private static bool TryFindWallAttachmentSlot(Map map, ClassifiedRoom cr, out IntVec3 slot, out Rot4 awayRot)
+        private static bool WallLampAllowsAt(Map map, ThingDef lampDef, IntVec3 pos, Rot4 rot)
+        {
+            if (lampDef == null || !pos.InBounds(map) || pos.InNoBuildEdgeArea(map)) return false;
+            if (lampDef.PlaceWorkers == null || lampDef.PlaceWorkers.Count == 0) return true;
+            for (int i = 0; i < lampDef.PlaceWorkers.Count; i++)
+            {
+                PlaceWorker pw = lampDef.PlaceWorkers[i];
+                if (pw == null) continue;
+                AcceptanceReport rep = pw.AllowsPlacing(lampDef, pos, rot, map);
+                if (!rep.Accepted) return false;
+            }
+            return true;
+        }
+
+        private static void EnsureWallLampOrientation(Map map, Building lamp)
+        {
+            if (lamp == null || !lamp.Spawned || lamp.def == null) return;
+            if (lamp.def.defName.IndexOf("Wall", StringComparison.OrdinalIgnoreCase) < 0) return;
+            if (WallLampAllowsAt(map, lamp.def, lamp.Position, lamp.Rotation)) return;
+
+            for (int d = 0; d < 4; d++)
+            {
+                Rot4 rot = new Rot4(d);
+                if (WallLampAllowsAt(map, lamp.def, lamp.Position, rot))
+                {
+                    lamp.Rotation = rot;
+                    return;
+                }
+            }
+        }
+
+        private static bool TryFindWallAttachmentSlot(Map map, ThingDef wallLampDef, ClassifiedRoom cr, out IntVec3 slot, out Rot4 slotRot)
         {
             slot = IntVec3.Invalid;
-            awayRot = Rot4.North;
+            slotRot = Rot4.North;
 
-            // Sort cells preferring cells away from doors and with an open standable floor.
             for (int i = 0; i < cr.Cells.Count; i++)
             {
                 IntVec3 c = cr.Cells[i];
@@ -608,8 +641,7 @@ namespace RealisticBasesHSK
 
                 for (int d = 0; d < 4; d++)
                 {
-                    Rot4 rot = new Rot4(d);
-                    IntVec3 wallCell = c - rot.FacingCell;
+                    IntVec3 wallCell = c + GenAdj.CardinalDirections[d];
                     if (!wallCell.InBounds(map)) continue;
                     Building wall = wallCell.GetEdifice(map);
                     if (wall == null || wall is Building_Door) continue;
@@ -617,9 +649,17 @@ namespace RealisticBasesHSK
                     // SK.CompRestrictedPlacement requires LinkFlags.Wall (natural rock only has LinkFlags.Rock).
                     if (wall.def.graphicData == null || (wall.def.graphicData.linkFlags & LinkFlags.Wall) == 0) continue;
 
-                    slot = c;
-                    awayRot = rot;
-                    return true;
+                    // Test all 4 rotations against actual PlaceWorkers at floor cell c (attached next to wall).
+                    for (int r = 0; r < 4; r++)
+                    {
+                        Rot4 candidateRot = new Rot4(r);
+                        if (WallLampAllowsAt(map, wallLampDef, c, candidateRot))
+                        {
+                            slot = c;
+                            slotRot = candidateRot;
+                            return true;
+                        }
+                    }
                 }
             }
             return false;
@@ -1010,6 +1050,135 @@ namespace RealisticBasesHSK
                 if (s != null) return s;
             }
             return GenStuff.DefaultStuffFor(def) ?? allowed.FirstOrDefault();
+        }
+
+        // Upgrades constructed roofs to HSK Stratum armored/sterile/glass roofs by tech level
+        // and installs SunLamps in roofed farms/hydroponics when transparent glass roofs cannot be used.
+        private static int UpgradeRoofsAndFarmLighting(Map map, Faction faction, TechLevel tech, List<ClassifiedRoom> rooms)
+        {
+            if (tech < TechLevel.Industrial) return 0;
+
+            RoofDef reinforcedHull = DefDatabase<RoofDef>.GetNamedSilentFail("SolarWeb-Stratum-ReinforcedHullPlating");
+            RoofDef hullPlating = DefDatabase<RoofDef>.GetNamedSilentFail("SolarWeb-Stratum-HullPlating");
+            RoofDef sterileRoof = DefDatabase<RoofDef>.GetNamedSilentFail("SolarWeb-Stratum-SterileTiledRoof");
+            RoofDef compositeRoof = DefDatabase<RoofDef>.GetNamedSilentFail("SolarWeb-Stratum-CompositeInsulatedPanel");
+            RoofDef reinforcedGlass = DefDatabase<RoofDef>.GetNamedSilentFail("SolarWeb-Stratum-ReinforcedGlassPanel");
+            RoofDef skylightGlass = DefDatabase<RoofDef>.GetNamedSilentFail("SolarWeb-Stratum-RoofGlass");
+            ThingDef sunLampDef = DefDatabase<ThingDef>.GetNamedSilentFail("SunLamp");
+            ThingDef conduitDef = DefDatabase<ThingDef>.GetNamedSilentFail("PowerConduit");
+
+            int changed = 0;
+
+            // 1. Upgrade room roofs to armored (Spacer/Ultra) or sterile/composite (Industrial) Stratum roofs.
+            foreach (ClassifiedRoom cr in rooms)
+            {
+                if (cr.Role == HskRoomRole.MortarMagazine || cr.Cells.Count <= 1) continue;
+                bool criticalRoom = cr.Role == HskRoomRole.Medbay || cr.Role == HskRoomRole.Power
+                    || cr.Role == HskRoomRole.Storage || cr.Role == HskRoomRole.Freezer
+                    || cr.Role == HskRoomRole.Prison || cr.Role == HskRoomRole.Barracks;
+                RoofDef targetRoof = null;
+                if (tech >= TechLevel.Ultra)
+                    targetRoof = (criticalRoom ? reinforcedHull : hullPlating) ?? hullPlating ?? reinforcedHull;
+                else if (tech >= TechLevel.Spacer)
+                    targetRoof = (criticalRoom ? reinforcedHull : hullPlating) ?? hullPlating;
+                else if (tech >= TechLevel.Industrial)
+                    targetRoof = (cr.Role == HskRoomRole.Medbay || cr.Role == HskRoomRole.Kitchen || cr.Role == HskRoomRole.Bathroom)
+                        ? (sterileRoof ?? compositeRoof)
+                        : compositeRoof;
+
+                if (targetRoof == null) continue;
+                foreach (IntVec3 c in cr.Cells)
+                {
+                    if (!c.InBounds(map)) continue;
+                    RoofDef cur = map.roofGrid.RoofAt(c);
+                    if (cur == RoofDefOf.RoofConstructed)
+                    {
+                        map.roofGrid.SetRoof(c, targetRoof);
+                        changed++;
+                    }
+                }
+            }
+
+            // 2. Indoor/roofed farms & hydroponics: replace non-thick roof with glass skylights, or place SunLamps under thick rock.
+            RoofDef farmGlassRoof = tech >= TechLevel.Spacer ? (reinforcedGlass ?? skylightGlass) : skylightGlass;
+            var roofedFarmRooms = new HashSet<int>();
+            var sunLampAnchors = new List<IntVec3>();
+
+            foreach (Building b in map.listerBuildings.allBuildingsNonColonist)
+            {
+                if (b == null || !b.Spawned || b.Faction != faction) continue;
+                if (!(b is Building_PlantGrower)) continue;
+                if (!b.Position.Roofed(map)) continue;
+
+                Room r = b.Position.GetRoom(map);
+                RoofDef cur = map.roofGrid.RoofAt(b.Position);
+                if (cur != null && !cur.isThickRoof && farmGlassRoof != null)
+                {
+                    foreach (IntVec3 c in b.OccupiedRect())
+                    {
+                        if (c.InBounds(map) && map.roofGrid.RoofAt(c) != null && !map.roofGrid.RoofAt(c).isThickRoof && map.roofGrid.RoofAt(c) != farmGlassRoof)
+                        {
+                            map.roofGrid.SetRoof(c, farmGlassRoof);
+                            changed++;
+                        }
+                    }
+                }
+                else if (r != null && !r.PsychologicallyOutdoors && !r.TouchesMapEdge && roofedFarmRooms.Add(r.ID))
+                {
+                    sunLampAnchors.Add(b.Position);
+                }
+            }
+
+            // Also cover any roofed sown crops inside enclosed rooms with glass roof or SunLamp.
+            foreach (Plant pl in map.listerThings.ThingsInGroup(ThingRequestGroup.Plant).OfType<Plant>())
+            {
+                if (pl == null || !pl.Spawned || !pl.sown || !pl.Position.Roofed(map)) continue;
+                RoofDef cur = map.roofGrid.RoofAt(pl.Position);
+                if (cur != null && !cur.isThickRoof && farmGlassRoof != null)
+                {
+                    if (cur != farmGlassRoof)
+                    {
+                        map.roofGrid.SetRoof(pl.Position, farmGlassRoof);
+                        changed++;
+                    }
+                }
+                else
+                {
+                    Room r = pl.Position.GetRoom(map);
+                    if (r != null && !r.PsychologicallyOutdoors && !r.TouchesMapEdge && roofedFarmRooms.Add(r.ID))
+                        sunLampAnchors.Add(pl.Position);
+                }
+            }
+
+            if (sunLampDef != null && sunLampAnchors.Count > 0 && GetPrimaryNetHeadroomWatts(map, faction) >= 2900f)
+            {
+                foreach (IntVec3 anchor in sunLampAnchors)
+                {
+                    Room r = anchor.GetRoom(map);
+                    if (r == null) continue;
+                    bool hasSunLamp = r.ContainedAndAdjacentThings.Any(t => t != null && t.def == sunLampDef);
+                    if (hasSunLamp) continue;
+
+                    IntVec3 spot = r.Cells.FirstOrDefault(c => c.InBounds(map) && !c.InNoBuildEdgeArea(map)
+                        && c.Standable(map) && c.GetEdifice(map) == null && !HasWallAttachmentOrLampAt(map, c));
+                    if (!spot.IsValid) continue;
+
+                    Thing lamp = ThingMaker.MakeThing(sunLampDef);
+                    lamp.SetFaction(faction);
+                    GenSpawn.Spawn(lamp, spot, map, Rot4.North);
+                    if (conduitDef != null && spot.GetFirstThing(map, conduitDef) == null)
+                    {
+                        Thing cnd = ThingMaker.MakeThing(conduitDef);
+                        cnd.SetFaction(faction);
+                        GenSpawn.Spawn(cnd, spot, map, Rot4.North);
+                    }
+                    if (lamp.TryGetComp<CompPowerTrader>() is CompPowerTrader pw)
+                        pw.PowerOn = true;
+                    changed++;
+                }
+            }
+
+            return changed;
         }
     }
 }
