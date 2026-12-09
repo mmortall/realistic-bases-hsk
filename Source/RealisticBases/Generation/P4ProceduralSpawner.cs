@@ -685,7 +685,7 @@ namespace RealisticBases.Generation
                     defenders.AddRange(survivors);
                 else for (int i = 0; i < input.Requirements.Residents; i++)
                 {
-                    Pawn pawn = PawnGenerator.GeneratePawn(kind, settlement.Faction, map.Tile);
+                    Pawn pawn = GenerateResidentSafe(kind, settlement.Faction, map.Tile);
                     Equip(pawn, loadout.Residents[i]);
                     tx.Own(GenSpawn.Spawn(pawn, ToCell(homes[i]), map));
                     RealisticBasesApi.SupplyPawn(pawn, map, settlement as Settlement);
@@ -1336,6 +1336,43 @@ namespace RealisticBases.Generation
             int dx = cell.X - center.X, dz = cell.Z - center.Z;
             return Math.Abs(dx) > Math.Abs(dz) ? (dx < 0 ? "west" : "east") : (dz < 0 ? "south" : "north");
         }
+        // HSK faction PawnKindDefs (e.g., PirateBoss with strict Melee skill requirements) can occasionally exhaust
+        // RimWorld's 120-try pawn generator and throw NRE, which would abort the entire procedural settlement and
+        // fall back to vanilla. Retry with faction.RandomPawnKind() and safe fallbacks before giving up.
+        private static Pawn GenerateResidentSafe(PawnKindDef preferred, Faction faction, PlanetTile tile)
+        {
+            PawnKindDef[] fallbacks =
+            {
+                preferred,
+                faction?.RandomPawnKind(),
+                faction?.def?.basicMemberKind,
+                PawnKindDefOf.Pirate,
+                PawnKindDefOf.Villager,
+                PawnKindDefOf.SpaceRefugee
+            };
+            Exception lastError = null;
+            for (int i = 0; i < fallbacks.Length; i++)
+            {
+                PawnKindDef candidate = fallbacks[i];
+                if (candidate == null) continue;
+                try
+                {
+                    Pawn p = i == 0
+                        ? PawnGenerator.GeneratePawn(candidate, faction, tile)
+                        : PawnGenerator.GeneratePawn(new PawnGenerationRequest(
+                            candidate, faction, PawnGenerationContext.NonPlayer, tile,
+                            forceGenerateNewPawn: true, mustBeCapableOfViolence: false));
+                    if (p != null) return p;
+                }
+                catch (Exception ex)
+                {
+                    lastError = ex;
+                    Log.Warning($"[RealisticBases] Resident pawn generation failed for kind={candidate.defName} faction={faction?.def?.defName}: {ex.Message}; retrying fallback.");
+                }
+            }
+            throw lastError ?? new InvalidOperationException("Failed to generate settlement resident pawn");
+        }
+
         private static ThingDef ResolveStuff(string name) => string.IsNullOrEmpty(name) ? null : DefDatabase<ThingDef>.GetNamedSilentFail(name);
         private static Rot4 Rotation(string name) => name == "East" ? Rot4.East : name == "South" ? Rot4.South :
             name == "West" ? Rot4.West : Rot4.North;

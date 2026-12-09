@@ -185,7 +185,7 @@ namespace RealisticBasesHSK
             int clearedPlants = HskPostSpawnUpgrades.ClearCompoundPlants(map, faction);
             if (clearedRuins + clearedPlants > 0)
             {
-                // Mark every cell in the compound dirty for Things+Terrain so MapDrawer rebuilds all affected sections safely.
+                // Mark every section dirty for Things+Terrain so MapDrawer rebuilds all affected sections safely.
                 if (map.mapDrawer != null)
                 {
                     foreach (IntVec3 c in map.AllCells)
@@ -195,6 +195,38 @@ namespace RealisticBasesHSK
                     }
                 }
                 Log.Message($"[RealisticBasesHSK] {phase} cleanup cleared {clearedPlants} late-spawned plant(s) and {clearedRuins} ruin(s) on {map.Parent?.Label ?? "settlement"}.");
+            }
+            if (phase == "First-tick")
+            {
+                // Diagnostic: verify whether any wild trees or non-faction buildings remain inside compound bounds.
+                List<Building> fb = map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingArtificial)
+                    .OfType<Building>().Where(b => b.Faction == faction && b.Spawned).ToList();
+                if (fb.Count >= 10)
+                {
+                    int minX = fb.Min(b => b.Position.x), maxX = fb.Max(b => b.Position.x);
+                    int minZ = fb.Min(b => b.Position.z), maxZ = fb.Max(b => b.Position.z);
+                    int remainWild = 0;
+                    var samples = new List<string>();
+                    for (int x = minX; x <= maxX; x++)
+                    {
+                        for (int z = minZ; z <= maxZ; z++)
+                        {
+                            IntVec3 c = new IntVec3(x, 0, z);
+                            List<Thing> tl = c.GetThingList(map);
+                            for (int i = 0; i < tl.Count; i++)
+                            {
+                                if (tl[i] is Plant pl && !pl.sown && (pl.def.plant?.IsTree == true || c.Roofed(map)))
+                                {
+                                    remainWild++;
+                                    if (samples.Count < 5)
+                                        samples.Add($"{pl.def.defName}@{c}(type={pl.GetType().Name},sown={pl.sown})");
+                                }
+                            }
+                        }
+                    }
+                    if (remainWild > 0)
+                        Log.Warning($"[RealisticBasesHSK] First-tick audit on {map.Parent?.Label ?? "settlement"}: bounds=({minX}..{maxX},{minZ}..{maxZ}), remainWildTreesOrRoofed={remainWild}, samples=[{string.Join(", ", samples)}]");
+                }
             }
         }
     }

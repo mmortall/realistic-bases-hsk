@@ -13,7 +13,10 @@ namespace RealisticBasesHSK
     {
         private const int EdgeBuffer = 12;
         private const int BaseBuffer = 10;
-        private const int MaxChokesPerMap = 6;
+        private const int MaxChokesPerMap = 2;
+        private const int MinMinesPerChoke = 5;
+        private const int MaxMinesPerChoke = 10;
+        private const int OpenStripMaxMines = 12;
 
         public static string Apply(Map map, Faction faction, TechLevel tech)
         {
@@ -230,66 +233,236 @@ namespace RealisticBasesHSK
                 if (chokes.Count >= MaxChokesPerMap) break;
             }
 
-            // 5. Place sparse staggered mines/traps + flank barbed wire/cheval-de-frise without ever sealing the pass.
+            // 5. Place checkerboard minefields:
+            //    - If narrow chokepoints exist: mine 1-2 narrow passes in a checkerboard pattern (5-10 mines/traps each).
+            //      Never mine wide open areas when chokepoints exist.
+            //    - If NO narrow chokepoints exist (flat open map): lay a single alternating 2-row checkerboard strip
+            //      ("bottom, top, bottom, top") on the best open approach to the base, scaled by faction tech level.
             ThingDef iedHe = DefDatabase<ThingDef>.GetNamedSilentFail("TrapIED_HighExplosive");
+            ThingDef iedInc = DefDatabase<ThingDef>.GetNamedSilentFail("TrapIED_Incendiary");
             ThingDef iedEmp = DefDatabase<ThingDef>.GetNamedSilentFail("TrapIED_EMP");
             ThingDef spikeTrap = DefDatabase<ThingDef>.GetNamedSilentFail("TrapSpike");
-            ThingDef wireDef = tech >= TechLevel.Industrial
-                ? (DefDatabase<ThingDef>.GetNamedSilentFail("CE_BarbedWire") ?? DefDatabase<ThingDef>.GetNamedSilentFail("chevalDeFrise"))
-                : (DefDatabase<ThingDef>.GetNamedSilentFail("chevalDeFrise") ?? DefDatabase<ThingDef>.GetNamedSilentFail("CE_BarbedWire"));
 
             int trapsPlaced = 0;
+            int stripTrapsPlaced = 0;
             var placedTrapCells = new List<IntVec3>();
-            int minDistSq = tech >= TechLevel.Industrial ? 25 : 9; // 5 cells between IEDs prevents chain detonation!
+            var placedIedCells = new List<IntVec3>();
+
+            // Prefer the narrowest chokepoints closest to the base.
+            if (chokes.Count > 1)
+            {
+                chokes.Sort((a, b) =>
+                {
+                    int cmp = a.Count.CompareTo(b.Count);
+                    if (cmp != 0) return cmp;
+                    IntVec3 ca = a[a.Count / 2], cb = b[b.Count / 2];
+                    return distFromBase[ca.z * w + ca.x].CompareTo(distFromBase[cb.z * w + cb.x]);
+                });
+                if (chokes.Count > MaxChokesPerMap)
+                    chokes.RemoveRange(MaxChokesPerMap, chokes.Count - MaxChokesPerMap);
+            }
 
             for (int ci = 0; ci < chokes.Count; ci++)
             {
                 List<IntVec3> span = chokes[ci];
                 if (span.Count < 2) continue;
 
-                // Always leave at least 1 clear lane cell untouched so map-edge reachability stays 100% open.
-                int centerIdx = span.Count / 2;
-                for (int si = 0; si < span.Count; si++)
-                {
-                    IntVec3 c = span[si];
-                    if (excluded[c.z * w + c.x] || !c.InBounds(map) || !c.Standable(map) || c.GetEdifice(map) != null || c.GetTerrain(map).IsWater)
-                        continue;
-
-                    // Flank obstacles on edge cells of wider spans (>= 4), checking full OccupiedRect (chevalDeFrise is 2x1).
-                    if (span.Count >= 4 && (si == 0 || si == span.Count - 1) && wireDef != null
-                        && CanPlaceMultiCellObstacle(map, c, Rot4.North, wireDef, excluded, placedTrapCells))
-                    {
-                        ThingDef wStuff = wireDef.MadeFromStuff ? PickObstacleStuff(wireDef, tech) : null;
-                        if (!wireDef.MadeFromStuff || wStuff != null)
-                        {
-                            Thing wire = ThingMaker.MakeThing(wireDef, wStuff);
-                            wire.SetFaction(faction);
-                            GenSpawn.Spawn(wire, c, map, Rot4.North);
-                            trapsPlaced++;
-                            continue;
-                        }
-                    }
-
-                    // Skip center cell on narrow 2-cell passes so there is always a gap, or stagger along corridor.
-                    if (span.Count == 2 && si != centerIdx) continue;
-                    if (placedTrapCells.Any(pt => pt.DistanceToSquared(c) < minDistSq)) continue;
-
-                    ThingDef trapDef = tech >= TechLevel.Industrial
-                        ? ((ci + si) % 4 == 3 && iedEmp != null ? iedEmp : (iedHe ?? spikeTrap))
-                        : spikeTrap;
-                    if (trapDef == null) continue;
-
-                    ThingDef tStuff = trapDef.MadeFromStuff ? PickTrapStuff(trapDef, tech) : null;
-                    if (trapDef.MadeFromStuff && tStuff == null) continue;
-                    Thing trap = ThingMaker.MakeThing(trapDef, tStuff);
-                    trap.SetFaction(faction);
-                    GenSpawn.Spawn(trap, c, map, Rot4.North);
-                    placedTrapCells.Add(c);
-                    trapsPlaced++;
-                }
+                IntVec3 center = span[span.Count / 2];
+                int seed = Math.Abs(center.x * 73856093 ^ center.z * 19349663 ^ (int)tech * 83492791);
+                int targetCount = MinMinesPerChoke + (seed % (MaxMinesPerChoke - MinMinesPerChoke + 1)); // 5..10 mines per narrow pass
+                trapsPlaced += PlaceChokepointCheckerboard(
+                    map, faction, tech, w, h, blocked, excluded, span, targetCount,
+                    iedHe, iedInc, iedEmp, spikeTrap, placedTrapCells, placedIedCells);
             }
 
-            return $"chokes={chokes.Count}, chokeTraps={trapsPlaced}";
+            if (chokes.Count == 0 || trapsPlaced < MinMinesPerChoke)
+            {
+                stripTrapsPlaced = PlaceOpenApproachCheckerboardStrip(
+                    map, faction, tech, w, h, blocked, excluded, factionBuildings,
+                    iedHe, iedInc, iedEmp, spikeTrap, placedTrapCells, placedIedCells);
+                trapsPlaced += stripTrapsPlaced;
+            }
+
+            return $"chokes={chokes.Count}, chokeTraps={trapsPlaced}, openStrip={stripTrapsPlaced}";
+        }
+
+        // Lays 5..10 mines/traps in a checkerboard pattern through a narrow chokepoint corridor.
+        // Rows advance along the corridor axis (perpendicular to the span), alternating column parity
+        // so consecutive rows stagger like a chessboard. IEDs keep >= 4 cells apart to avoid chain blasts.
+        private static int PlaceChokepointCheckerboard(
+            Map map, Faction faction, TechLevel tech, int w, int h, bool[] blocked, bool[] excluded,
+            List<IntVec3> span, int targetCount,
+            ThingDef iedHe, ThingDef iedInc, ThingDef iedEmp, ThingDef spikeTrap,
+            List<IntVec3> placedTrapCells, List<IntVec3> placedIedCells)
+        {
+            bool horizontalSpan = span.Count >= 2 && span[0].z == span[1].z;
+            int perpDx = horizontalSpan ? 0 : 1;
+            int perpDz = horizontalSpan ? 1 : 0;
+
+            int rowStep = tech >= TechLevel.Spacer ? 3 : 2;
+            int colStep = tech >= TechLevel.Spacer ? 3 : 2;
+            int rowShift = tech >= TechLevel.Spacer ? 1 : 1;
+            int placed = 0;
+
+            // Expand outward along the pass from the pinch center: depth 0, +1, -1, +2, -2, ...
+            int[] depthOrder = { 0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5 };
+            for (int di = 0; di < depthOrder.Length && placed < targetCount; di++)
+            {
+                int rowIndex = depthOrder[di];
+                int depth = rowIndex * rowStep;
+                int shift = (Math.Abs(rowIndex) & 1) == 1 ? rowShift : 0;
+
+                for (int si = shift; si < span.Count && placed < targetCount; si += colStep)
+                {
+                    IntVec3 c = new IntVec3(span[si].x + perpDx * depth, 0, span[si].z + perpDz * depth);
+                    if (!CanPlaceMineCell(map, w, h, blocked, excluded, c, placedTrapCells)) continue;
+
+                    // Keep pass cells tightly bounded near the narrow corridor (allow +-1 row beyond the tightest pinch so short passes still get 5-10 staggered mines).
+                    if (Math.Abs(rowIndex) > 1 && !IsStillInsideNarrowPass(w, h, blocked, c, horizontalSpan)) continue;
+
+                    ThingDef trapDef = SelectMineDef(tech, placed, c, iedHe, iedInc, iedEmp, spikeTrap, placedIedCells);
+                    if (trapDef == null) continue;
+                    if (SpawnMine(map, faction, tech, trapDef, c, placedTrapCells, placedIedCells))
+                        placed++;
+                }
+            }
+            return placed;
+        }
+
+        // Fallback when the map has NO narrow chokepoints: lays a single alternating 2-row checkerboard strip
+        // ("bottom, top, bottom, top") across the widest open approach outside the base perimeter.
+        private static int PlaceOpenApproachCheckerboardStrip(
+            Map map, Faction faction, TechLevel tech, int w, int h, bool[] blocked, bool[] excluded,
+            List<IntVec3> factionBuildings,
+            ThingDef iedHe, ThingDef iedInc, ThingDef iedEmp, ThingDef spikeTrap,
+            List<IntVec3> placedTrapCells, List<IntVec3> placedIedCells)
+        {
+            if (factionBuildings.Count == 0) return 0;
+
+            int minX = factionBuildings.Min(b => b.x);
+            int maxX = factionBuildings.Max(b => b.x);
+            int minZ = factionBuildings.Min(b => b.z);
+            int maxZ = factionBuildings.Max(b => b.z);
+
+            int colStep = tech >= TechLevel.Spacer ? 3 : 2;
+            int rowGap = tech >= TechLevel.Spacer ? 3 : 2;
+            int standOff = BaseBuffer + 2;
+
+            // Evaluate the 4 cardinal sides (North, South, East, West) and pick the side with the cleanest open strip.
+            var candidates = new[]
+            {
+                // (startX, startZ, alongDx, alongDz, outDx, outDz, length)
+                (x: minX, z: maxZ + standOff, adx: 1, adz: 0, odx: 0, odz: 1, len: maxX - minX + 1), // North
+                (x: minX, z: minZ - standOff, adx: 1, adz: 0, odx: 0, odz: -1, len: maxX - minX + 1), // South
+                (x: maxX + standOff, z: minZ, adx: 0, adz: 1, odx: 1, odz: 0, len: maxZ - minZ + 1), // East
+                (x: minX - standOff, z: minZ, adx: 0, adz: 1, odx: -1, odz: 0, len: maxZ - minZ + 1), // West
+            };
+
+            List<IntVec3> bestStrip = null;
+            for (int ci = 0; ci < candidates.Length; ci++)
+            {
+                var cand = candidates[ci];
+                int maxSteps = Math.Min(cand.len, OpenStripMaxMines * colStep);
+                // Center the strip along the side of the base.
+                int startOffset = Math.Max(0, (cand.len - maxSteps) / 2);
+                var strip = new List<IntVec3>();
+                int slot = 0;
+                for (int s = startOffset; s < startOffset + maxSteps && strip.Count < OpenStripMaxMines; s += colStep)
+                {
+                    // Alternating bottom (0) / top (rowGap) checkerboard wave: 0, rowGap, 0, rowGap, ...
+                    int depth = (slot & 1) == 0 ? 0 : rowGap;
+                    slot++;
+                    int cx = cand.x + cand.adx * s + cand.odx * depth;
+                    int cz = cand.z + cand.adz * s + cand.odz * depth;
+                    IntVec3 c = new IntVec3(cx, 0, cz);
+                    if (CanPlaceMineCell(map, w, h, blocked, excluded, c, placedTrapCells))
+                        strip.Add(c);
+                }
+                if (strip.Count >= 4 && (bestStrip == null || strip.Count > bestStrip.Count))
+                    bestStrip = strip;
+            }
+
+            if (bestStrip == null) return 0;
+
+            int placed = 0;
+            for (int i = 0; i < bestStrip.Count; i++)
+            {
+                IntVec3 c = bestStrip[i];
+                ThingDef trapDef = SelectMineDef(tech, placed, c, iedHe, iedInc, iedEmp, spikeTrap, placedIedCells);
+                if (trapDef == null) continue;
+                if (SpawnMine(map, faction, tech, trapDef, c, placedTrapCells, placedIedCells))
+                    placed++;
+            }
+            return placed;
+        }
+
+        private static bool IsStillInsideNarrowPass(int w, int h, bool[] blocked, IntVec3 c, bool horizontalSpan)
+        {
+            int dx = horizontalSpan ? 1 : 0;
+            int dz = horizontalSpan ? 0 : 1;
+            bool hitNeg = false, hitPos = false;
+            for (int s = 1; s <= 5; s++)
+            {
+                int nx = c.x - dx * s, nz = c.z - dz * s;
+                if ((uint)nx >= (uint)w || (uint)nz >= (uint)h) break;
+                if (blocked[nz * w + nx]) { hitNeg = true; break; }
+            }
+            for (int s = 1; s <= 5; s++)
+            {
+                int nx = c.x + dx * s, nz = c.z + dz * s;
+                if ((uint)nx >= (uint)w || (uint)nz >= (uint)h) break;
+                if (blocked[nz * w + nx]) { hitPos = true; break; }
+            }
+            return hitNeg && hitPos;
+        }
+
+        private static bool CanPlaceMineCell(Map map, int w, int h, bool[] blocked, bool[] excluded, IntVec3 c, List<IntVec3> placedTrapCells)
+        {
+            if ((uint)c.x >= (uint)w || (uint)c.z >= (uint)h) return false;
+            int idx = c.z * w + c.x;
+            if (blocked[idx] || excluded[idx]) return false;
+            if (!c.InBounds(map) || !c.Standable(map) || c.GetEdifice(map) != null || c.GetTerrain(map).IsWater) return false;
+            if (placedTrapCells.Contains(c)) return false;
+            return true;
+        }
+
+        private static ThingDef SelectMineDef(
+            TechLevel tech, int index, IntVec3 cell,
+            ThingDef iedHe, ThingDef iedInc, ThingDef iedEmp, ThingDef spikeTrap,
+            List<IntVec3> placedIedCells)
+        {
+            if (tech < TechLevel.Industrial)
+                return spikeTrap;
+
+            // Keep IEDs >= 4 cells apart (distSq >= 16) to avoid chain detonation; fill intermediate Industrial checkerboard slots with TrapSpike.
+            bool iedSafe = !placedIedCells.Any(p => p.DistanceToSquared(cell) < 16);
+            if (tech == TechLevel.Industrial)
+            {
+                if (!iedSafe) return spikeTrap;
+                if (index % 3 == 2 && iedInc != null) return iedInc;
+                return iedHe ?? spikeTrap;
+            }
+
+            // Spacer / Ultra: prefer high-tech IEDs (HE, EMP, Incendiary) spaced in a clean checkerboard (distSq >= 10 -> >= 3.16 cells).
+            if (placedIedCells.Any(p => p.DistanceToSquared(cell) < 10)) return null;
+            if (index % 4 == 3 && iedEmp != null) return iedEmp;
+            if (index % 4 == 2 && iedInc != null) return iedInc;
+            return iedHe ?? spikeTrap;
+        }
+
+        private static bool SpawnMine(
+            Map map, Faction faction, TechLevel tech, ThingDef trapDef, IntVec3 c,
+            List<IntVec3> placedTrapCells, List<IntVec3> placedIedCells)
+        {
+            ThingDef tStuff = trapDef.MadeFromStuff ? PickTrapStuff(trapDef, tech) : null;
+            if (trapDef.MadeFromStuff && tStuff == null) return false;
+            Thing trap = ThingMaker.MakeThing(trapDef, tStuff);
+            trap.SetFaction(faction);
+            GenSpawn.Spawn(trap, c, map, Rot4.North);
+            placedTrapCells.Add(c);
+            if (trapDef.defName.IndexOf("IED", StringComparison.OrdinalIgnoreCase) >= 0)
+                placedIedCells.Add(c);
+            return true;
         }
 
         private static bool TryExtractChokeSpan(int w, int h, bool[] blocked, bool[] excluded, IntVec3 c, out List<IntVec3> bestSpan)

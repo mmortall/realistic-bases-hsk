@@ -1,0 +1,109 @@
+name: Release Mod (HSK)
+
+on:
+  push:
+    branches:
+      - release
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+
+jobs:
+  build-and-release:
+    name: Build, Test, Package & Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+          cache: true
+          cache-dependency-path: '**/*.csproj'
+
+      - name: Display .NET SDK version
+        run: dotnet --version
+
+      - name: Build mod (Release)
+        run: dotnet build Source/RealisticBases/RealisticBases.csproj -c Release
+
+      - name: Run planner tests
+        run: dotnet run --project Source/RealisticBases.PlannerTests/RealisticBases.PlannerTests.csproj -c Release
+
+      - name: Extract mod version
+        id: version
+        run: |
+          set -euo pipefail
+          VERSION=$(grep -Po '(?<=<modVersion>)[^<]+' About/About.xml | head -n 1 | tr -d '\r\n')
+          if [ -z "$VERSION" ]; then
+            echo "::error::Failed to extract <modVersion> from About/About.xml"
+            exit 1
+          fi
+          ZIP_NAME="RealisticBases-HSK-${VERSION}.zip"
+          echo "mod_version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=v${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "zip_name=${ZIP_NAME}" >> "$GITHUB_OUTPUT"
+          echo "Detected modVersion: ${VERSION} (tag: v${VERSION}, zip: ${ZIP_NAME})"
+
+      - name: Package mod ZIP
+        run: |
+          set -euo pipefail
+          MOD_DIR="dist/RealisticBases"
+          rm -rf dist
+          mkdir -p "${MOD_DIR}/Assemblies"
+
+          cp -R About "${MOD_DIR}/About"
+          cp Assemblies/RealisticBases.dll "${MOD_DIR}/Assemblies/RealisticBases.dll"
+          cp -R Defs "${MOD_DIR}/Defs"
+
+          for optional in LICENSE README.md Patches 1.7; do
+            if [ -e "$optional" ]; then
+              cp -R "$optional" "${MOD_DIR}/${optional}"
+            fi
+          done
+
+          (cd dist && zip -r "${{ steps.version.outputs.zip_name }}" RealisticBases/)
+          ls -lh "dist/${{ steps.version.outputs.zip_name }}"
+          unzip -l "dist/${{ steps.version.outputs.zip_name }}"
+
+      - name: Upload mod ZIP artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: RealisticBases-HSK-${{ steps.version.outputs.mod_version }}
+          path: dist/${{ steps.version.outputs.zip_name }}
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Publish or update GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.version.outputs.tag }}"
+          VERSION="${{ steps.version.outputs.mod_version }}"
+          ZIP_PATH="dist/${{ steps.version.outputs.zip_name }}"
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release ${TAG} already exists; updating asset ${ZIP_PATH}..."
+            gh release upload "$TAG" "$ZIP_PATH" --clobber
+          else
+            echo "Creating release ${TAG} with asset ${ZIP_PATH}..."
+            gh release create "$TAG" "$ZIP_PATH" \
+              --target "${{ github.sha }}" \
+              --title "Realistic Bases (HSK) ${VERSION}" \
+              --generate-notes
+          fi

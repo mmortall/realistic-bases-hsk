@@ -576,7 +576,8 @@ namespace RealisticBasesHSK
                     for (int ti = things.Count - 1; ti >= 0; ti--)
                     {
                         if (!(things[ti] is Building b) || !b.Spawned) continue;
-                        if (b.Faction != null) continue;
+                        if (b.Faction == faction) continue;
+                        if (b.Faction != null && b.Faction != Faction.OfAncients && b.Faction != Faction.OfAncientsHostile) continue;
                         if (b.def.mineable || b.def.building?.isNaturalRock == true || b.def.IsSmoothed) continue;
                         if (b.def == ThingDefOf.SteamGeyser) continue;
                         b.Destroy(DestroyMode.Vanish);
