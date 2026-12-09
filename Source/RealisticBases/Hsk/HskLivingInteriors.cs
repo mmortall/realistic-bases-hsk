@@ -262,7 +262,11 @@ namespace RealisticBasesHSK
             for (int i = 0; i < pendingUtilities.Count; i++)
             {
                 if (SpawnOutsideUtilityAt(map, faction, pendingUtilities[i].def, pendingUtilities[i].pos))
+                {
                     spawned++;
+                    if (pendingUtilities[i].def == towerDef)
+                        HskPostSpawnUpgrades.PrefillWaterTower(map, pendingUtilities[i].pos);
+                }
             }
 
             int afterCount = cToilet1.GetThingList(map).Count(x => x.def == toiletDef)

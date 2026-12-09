@@ -14,9 +14,9 @@ namespace RealisticBasesHSK
         private const int EdgeBuffer = 12;
         private const int BaseBuffer = 10;
         private const int MaxChokesPerMap = 2;
-        private const int MinMinesPerChoke = 5;
-        private const int MaxMinesPerChoke = 10;
-        private const int OpenStripMaxMines = 12;
+        private const int MinMinesPerChoke = 10;
+        private const int MaxMinesPerChoke = 20;
+        private const int OpenStripMaxMines = 20;
 
         public static string Apply(Map map, Faction faction, TechLevel tech)
         {
@@ -304,8 +304,8 @@ namespace RealisticBasesHSK
             int rowShift = tech >= TechLevel.Spacer ? 1 : 1;
             int placed = 0;
 
-            // Expand outward along the pass from the pinch center: depth 0, +1, -1, +2, -2, ...
-            int[] depthOrder = { 0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5 };
+            // Expand outward along the pass from the pinch center: depth 0, +1, -1, ..., +9, -9 so 10-20 mines fit cleanly.
+            int[] depthOrder = { 0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7, 8, -8, 9, -9 };
             for (int di = 0; di < depthOrder.Length && placed < targetCount; di++)
             {
                 int rowIndex = depthOrder[di];
@@ -317,8 +317,8 @@ namespace RealisticBasesHSK
                     IntVec3 c = new IntVec3(span[si].x + perpDx * depth, 0, span[si].z + perpDz * depth);
                     if (!CanPlaceMineCell(map, w, h, blocked, excluded, c, placedTrapCells)) continue;
 
-                    // Keep pass cells tightly bounded near the narrow corridor (allow +-1 row beyond the tightest pinch so short passes still get 5-10 staggered mines).
-                    if (Math.Abs(rowIndex) > 1 && !IsStillInsideNarrowPass(w, h, blocked, c, horizontalSpan)) continue;
+                    // Keep pass cells tightly bounded near the narrow corridor (allow +-2 rows beyond the tightest pinch so shorter passes still reach 10-20 mines).
+                    if (Math.Abs(rowIndex) > 2 && !IsStillInsideNarrowPass(w, h, blocked, c, horizontalSpan)) continue;
 
                     ThingDef trapDef = SelectMineDef(tech, placed, c, iedHe, iedInc, iedEmp, spikeTrap, placedIedCells);
                     if (trapDef == null) continue;

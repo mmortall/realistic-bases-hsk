@@ -364,11 +364,25 @@ namespace RealisticBasesHSK
                 {
                     plumbingNodes.Add(pumpPos);
                     placed++;
+                    // Wire ElectricPump into the base power grid so water actually pumps into the tower & sprinklers.
+                    ThingDef conduitDef = DefDatabase<ThingDef>.GetNamedSilentFail("HiddenConduit")
+                        ?? DefDatabase<ThingDef>.GetNamedSilentFail("PowerConduit");
+                    if (conduitDef != null)
+                    {
+                        Building nearestPower = map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingArtificial)
+                            .OfType<Building>()
+                            .Where(b => b.Faction == faction && b.Spawned && b.Position != pumpPos && b.TryGetComp<CompPowerTransmitter>() != null)
+                            .OrderBy(b => b.Position.DistanceToSquared(pumpPos))
+                            .FirstOrDefault();
+                        if (nearestPower != null)
+                            LayPipeLine(map, faction, conduitDef, null, pumpPos, nearestPower.Position);
+                    }
                 }
                 if (TrySpawnPlumbingUtility(map, faction, towerDef, wellPos, farmSet, out IntVec3 towerPos))
                 {
                     plumbingNodes.Add(towerPos);
                     placed++;
+                    PrefillWaterTower(map, towerPos);
                 }
             }
 
@@ -410,6 +424,37 @@ namespace RealisticBasesHSK
             GenSpawn.Spawn(t, spot, map, Rot4.North);
             placedAt = spot;
             return true;
+        }
+
+        // Pre-fills a spawned Dubs Bad Hygiene WaterTowerS via reflection so an active settlement starts with water
+        // in its pipes and never shows blinking "no water" alerts on toilets/showers/sprinklers at map entry.
+        internal static void PrefillWaterTower(Map map, IntVec3 towerPos)
+        {
+            if (map == null || !towerPos.InBounds(map)) return;
+            Building b = towerPos.GetEdifice(map);
+            if (b == null || b.AllComps == null) return;
+            for (int i = 0; i < b.AllComps.Count; i++)
+            {
+                ThingComp comp = b.AllComps[i];
+                if (comp == null || comp.GetType().Name != "CompWaterStorage") continue;
+                try
+                {
+                    var tr = HarmonyLib.Traverse.Create(comp);
+                    float cap = 1000f;
+                    if (comp.props != null)
+                    {
+                        var pt = HarmonyLib.Traverse.Create(comp.props);
+                        if (pt.Field("WaterStorageCap").FieldExists())
+                            cap = pt.Field("WaterStorageCap").GetValue<float>();
+                    }
+                    if (cap <= 0f) cap = 1000f;
+                    if (tr.Field("WaterStorage").FieldExists())
+                        tr.Field("WaterStorage").SetValue(cap);
+                    else if (tr.Property("WaterStorage").PropertyExists())
+                        tr.Property("WaterStorage").SetValue(cap);
+                }
+                catch { }
+            }
         }
 
         private static int LayPipeLine(Map map, Faction faction, ThingDef pipeDef, ThingDef pipeStuff, IntVec3 from, IntVec3 to)
