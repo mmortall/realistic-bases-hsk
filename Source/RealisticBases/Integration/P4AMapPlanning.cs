@@ -69,7 +69,7 @@ namespace RealisticBases.Integration
                 stageMode = "debug-once";
             }
             ulong seed = worldState.GetOrCreateProceduralSeed(settlement, worldSeed, profile.Id, profile.Version);
-            TerrainSnapshot terrain = P1MapPlanner.Capture(map);
+            TerrainSnapshot terrain = P1MapPlanner.Capture(map, allowTerrainPrep: true);
             LayoutLocalResources resources = CaptureResources(map);
             LayoutClimate climate = CaptureClimate(map, profile.CropDef);
             int wealthPercent = worldState.GetOrCreateOrdinaryWealthPercent(settlement, seed);
@@ -248,7 +248,8 @@ namespace RealisticBases.Integration
                 wood += (int)Math.Floor(yield * plant.Growth);
             }
             List<string> stones = P2MapPlanner.DiscoverLocalMaterials(map)
-                .Where(s => s.StartsWith("Blocks", StringComparison.Ordinal)).ToList();
+                .Where(s => s.StartsWith("Blocks", StringComparison.Ordinal) ||
+                    s.StartsWith("ZF_Blocks", StringComparison.Ordinal)).ToList();
             List<GridPoint> river = new List<GridPoint>();
             foreach (IntVec3 cell in map.AllCells)
             {

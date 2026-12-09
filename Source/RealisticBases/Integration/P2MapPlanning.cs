@@ -88,6 +88,31 @@ namespace RealisticBases.Integration
             List<string> local = DefDatabase<ThingDef>.AllDefsListForReading
                 .Where(d => d.IsStuff && d.stuffProps?.SourceNaturalRock != null && rocks.Contains(d.stuffProps.SourceNaturalRock))
                 .Select(d => d.defName).Distinct().OrderBy(v => v, StringComparer.Ordinal).ToList();
+            // Fallback for modpacks (e.g. HSK / Minerals) where stone blocks have SourceNaturalRock == null.
+            foreach (ThingDef rock in rocks)
+            {
+                if (rock == null) continue;
+                ThingDef chunk = rock.building?.mineableThing;
+                if (chunk?.butcherProducts != null)
+                {
+                    foreach (ThingDefCountClass prod in chunk.butcherProducts)
+                    {
+                        if (prod?.thingDef != null && prod.thingDef.IsStuff && !local.Contains(prod.thingDef.defName))
+                            local.Add(prod.thingDef.defName);
+                    }
+                }
+                string baseName = rock.defName ?? string.Empty;
+                foreach (string candidate in new[]
+                {
+                    "Blocks" + baseName,
+                    baseName.StartsWith("ZF_", StringComparison.Ordinal) ? "ZF_Blocks" + baseName.Substring(3) : null
+                })
+                {
+                    if (string.IsNullOrEmpty(candidate) || local.Contains(candidate)) continue;
+                    ThingDef td = DefDatabase<ThingDef>.GetNamedSilentFail(candidate);
+                    if (td != null && td.IsStuff) local.Add(td.defName);
+                }
+            }
             bool localWood = map.listerThings.ThingsInGroup(ThingRequestGroup.Plant)
                 .OfType<Plant>().Any(p => p.def.plant?.harvestedThingDef == ThingDefOf.WoodLog);
             if (localWood) local.Add(ThingDefOf.WoodLog.defName);

@@ -114,7 +114,8 @@ namespace RealisticBases.Generation
                     GridPoint origin = FindOrigin(def, Rot4.North, plan.Footprint);
                     turretOrigins[plan] = origin;
                     if (!GenConstruct.CanBuildOnTerrain(def, ToCell(origin), map, Rot4.North) &&
-                        !P1MapPlanner.IsBridgeableTerrain(ToCell(origin).GetTerrain(map), ToCell(origin), map))
+                        !plan.Footprint.All(fp => GenConstruct.CanBuildOnTerrain(ThingDefOf.Wall, ToCell(fp), map, Rot4.North, null, ThingDefOf.Steel) ||
+                            P1MapPlanner.IsBridgeableTerrain(ToCell(fp).GetTerrain(map), ToCell(fp), map)))
                         throw new InvalidOperationException("Turret terrain rejected at " + origin);
                 }
                 foreach (LayoutFixture court in layout.Courts)
@@ -194,7 +195,7 @@ namespace RealisticBases.Generation
                 Building edifice = cell.GetEdifice(map);
                 if (edifice != null && !(layout.Excavation.Contains(c) && edifice.def?.building?.isNaturalRock == true) &&
                     !(natural.Contains(c) && edifice.def?.building?.isNaturalRock == true) &&
-                    !P1MapPlanner.IsClearableRuin(edifice))
+                    !P1MapPlanner.IsClearableRuin(edifice, map))
                 { failure = "unowned_edifice_on_spawn_cell:" + c + ":" + edifice.def.defName; return false; }
             }
             foreach (GridPoint c in conduitCells)
@@ -307,13 +308,17 @@ namespace RealisticBases.Generation
                 "/" + finishPlan.Allowance + " localWood=" + finishPlan.LocalWood +
                 " omissions=" + string.Join("|", finishPlan.Reasons.Take(8).ToArray()));
             var clearance = new HashSet<GridPoint>(layout.Enclosure.Concat(structures).Concat(fields).Concat(serviceCells)
+                .Concat(conduitCells)
                 .Concat(layout.Gates.SelectMany(g => g.OuterVestibule.Concat(g.ExteriorRoute)))
                 .Concat(fieldWall == null ? Enumerable.Empty<GridPoint>() :
                     layout.JointSite.FieldReservation.Concat(fieldWall.ExteriorPosts).Concat(fieldWall.Access))
                 .Concat(finishPlan.Floors.Keys)
                 .Concat(layout.AllFixtures.Where(f => f.HotCell.HasValue).Select(f => f.HotCell.Value)));
+            // Never bridge or gravel-fill crop field cells (MarshyTerrain is fertile soil for crops).
+            var structuralClearance = new HashSet<GridPoint>(clearance);
+            structuralClearance.ExceptWith(fields);
             P4SpawnTransaction tx;
-            try { tx = new P4SpawnTransaction(map, footprint, finishPlan, clearance); }
+            try { tx = new P4SpawnTransaction(map, footprint, finishPlan, structuralClearance); }
             catch (Exception ex) { failure = "mutation_preflight_rejected:" + ex.Message; return false; }
             List<Pawn> defenders = new List<Pawn>();
             List<Thing> combatStocks = new List<Thing>();
@@ -331,15 +336,15 @@ namespace RealisticBases.Generation
             try
             {
                 tx.Excavate();
-                tx.ClearRuinsAndBridgeSoftTerrain(clearance, out int ruinsCleared, out int cellsBridged);
-                if (ruinsCleared > 0 || cellsBridged > 0)
-                    P2Log.Message("PROCEDURAL_TERRAIN_PREP", "map=" + map.uniqueID + " ruinsCleared=" + ruinsCleared +
-                        " cellsBridged=" + cellsBridged);
                 tx.ClearStoneChunks(clearance);
                 P2Log.Message("PROCEDURAL_CHUNK_CLEARANCE", "map=" + map.uniqueID + " moved=" + tx.MovedChunkCount +
                     " units=" + tx.MovedChunkUnits + " identitiesPreserved=True destinationsOutsideFootprint=True remaining=0");
                 foreach (GridPoint c in clearance)
                     tx.ClearPlant(c);
+                tx.ClearRuinsAndBridgeSoftTerrain(clearance, structuralClearance, out int ruinsCleared, out int cellsBridged);
+                if (ruinsCleared > 0 || cellsBridged > 0)
+                    P2Log.Message("PROCEDURAL_TERRAIN_PREP", "map=" + map.uniqueID + " ruinsCleared=" + ruinsCleared +
+                        " cellsBridged=" + cellsBridged);
                 tx.ApplyFloors();
                 if (finishFailure == P4CFailurePoint.AfterFloors)
                     throw new InvalidOperationException("forced P4C failure after floors");
