@@ -150,6 +150,34 @@ namespace RealisticBases.Integration
                     if (result.Success && P4BPerimeterDepth.Minimum(terrain, result.Layout) == wallLayers) break;
                     if (wallLayers > 1) layerFallback = result.Success ? "insufficient_perimeter_breach_depth" : result.RejectionCode ?? "plan_rejected";
                 }
+                // Compact-footprint fallback: if a large settlement (e.g. 8-10 residents without shelves)
+                // could not fit on cluttered/mountainous terrain, retry once with a smaller resident count
+                // before falling back to vanilla BaseGen.
+                if (!result.Success && populationBudget != null && requirements.Residents > 5)
+                {
+                    int compactResidents = Math.Max(4, requirements.Residents - 4);
+                    OrdinarySettlementBudget compactBudget = populationBudget.WithOverride(compactResidents, null, null);
+                    LayoutRequirements compactReq = LayoutRequirements.FromProfile(profile, climate, stage: stage,
+                        populationBudget: compactBudget,
+                        saleStorageStacks: requirements.SaleStorageStacks,
+                        salePerishableStacks: requirements.SalePerishableStacks,
+                        retainedStorageStacks: requirements.RetainedStorageStacks,
+                        retainedPerishableStacks: requirements.RetainedPerishableStacks);
+                    ProceduralLayoutInput compactInput = new ProceduralLayoutInput(compactReq, terrain, seed, catalog,
+                        new LayoutFortificationReservation(1), resources: resources, plannerDegree: plannerDegree);
+                    ProceduralLayoutResult compactResult = ProceduralLayoutPlanner.Plan(compactInput, requireJointSite: true);
+                    capturedInputs?.Add(compactInput);
+                    capturedResults?.Add(compactResult);
+                    AddTimings(totalStageTimings, compactResult.StageTimings);
+                    if (compactResult.Success)
+                    {
+                        requirements = compactReq;
+                        populationBudget = compactBudget;
+                        input = compactInput;
+                        result = compactResult;
+                        layerFallback = "compact_residents_" + compactResidents;
+                    }
+                }
             }
             finally
             {

@@ -449,7 +449,7 @@ namespace RealisticBases.Planning
                     (compound.MinZ + compound.MaxZ) / 2);
                 int mapCenterDist = Math.Abs(center.X - terrain.Width / 2) + Math.Abs(center.Z - terrain.Height / 2);
                 int centerMargin = (terrain.Width + terrain.Height) / 10;
-                int centerPenalty = Math.Min(1200, Math.Max(0, mapCenterDist - centerMargin) * 10);
+                int centerPenalty = Math.Min(350, Math.Max(0, mapCenterDist - centerMargin) * 4);
                 int score = requiredCrops * 4 - farmlandLost - (wall.Count * 2) + available / 8
                     + ProtectionWeight * protectedRing - centerPenalty;
                 int preferredRegion;

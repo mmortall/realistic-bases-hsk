@@ -314,8 +314,16 @@ namespace RealisticBases.Generation
                     layout.JointSite.FieldReservation.Concat(fieldWall.ExteriorPosts).Concat(fieldWall.Access))
                 .Concat(finishPlan.Floors.Keys)
                 .Concat(layout.AllFixtures.Where(f => f.HotCell.HasValue).Select(f => f.HotCell.Value)));
-            // Never bridge or gravel-fill crop field cells (MarshyTerrain is fertile soil for crops).
-            var structuralClearance = new HashSet<GridPoint>(clearance);
+            // Bridge/fill only cells that will actually hold structures, rooms, gates, service lanes, or water conduits
+            // (never empty courtyards, crop fields, unused FieldReservation, or distant ExteriorRoute).
+            var structuralClearance = new HashSet<GridPoint>(structures
+                .Concat(layout.Rooms.SelectMany(r => r.Bounds.Points()))
+                .Concat(serviceCells)
+                .Concat(layout.Gates.SelectMany(g => g.BandDoors.Concat(g.InnerVestibule).Concat(g.OuterVestibule).Concat(new[] { g.Cell })))
+                .Concat(fieldWall == null ? Enumerable.Empty<GridPoint>() : fieldWall.Access)
+                .Concat(finishPlan.Floors.Keys)
+                .Concat(layout.AllFixtures.Where(f => f.HotCell.HasValue).Select(f => f.HotCell.Value))
+                .Concat(conduitCells.Where(c => ToCell(c).InBounds(map) && ToCell(c).GetTerrain(map)?.IsWater == true)));
             structuralClearance.ExceptWith(fields);
             P4SpawnTransaction tx;
             try { tx = new P4SpawnTransaction(map, footprint, finishPlan, structuralClearance); }

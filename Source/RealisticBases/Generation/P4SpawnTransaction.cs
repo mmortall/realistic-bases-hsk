@@ -95,7 +95,9 @@ namespace RealisticBases.Generation
                     IntVec3 cell = ToCell(p);
                     if (!cell.InBounds(map)) continue;
                     TerrainDef t = map.terrainGrid.TerrainAt(cell);
-                    if (t != null && !GenConstruct.CanBuildOnTerrain(ThingDefOf.Wall, cell, map, Rot4.North, null, ThingDefOf.Steel) &&
+                    Building existing = cell.GetEdifice(map);
+                    if (t != null && (existing == null || P1MapPlanner.IsClearableRuin(existing, map)) &&
+                        !GenConstruct.CanBuildOnTerrain(ThingDefOf.Wall, cell, map, Rot4.North, null, ThingDefOf.Steel) &&
                         P1MapPlanner.IsBridgeableTerrain(t, cell, map))
                         ownedBridgeableCells.Add(cell);
                 }
@@ -425,7 +427,9 @@ namespace RealisticBases.Generation
                 // substrate. This is undo, not deconstruction: native refunds
                 // would mint unowned resources at every removed test floor.
                 // SetUnderTerrain(null) is invalid in RimWorld 1.6.
-                if (map.terrainGrid.TerrainAt(floor.Cell)?.layerable == true)
+                if (map.terrainGrid.TerrainAt(floor.Cell)?.isFoundation == true)
+                    map.terrainGrid.RemoveFoundation(floor.Cell, doLeavings: false);
+                else if (map.terrainGrid.TerrainAt(floor.Cell)?.layerable == true)
                     map.terrainGrid.RemoveTopLayer(floor.Cell, doLeavings: false);
                 if (map.terrainGrid.TerrainAt(floor.Cell) != floor.Top)
                     map.terrainGrid.SetTerrain(floor.Cell, floor.Top);

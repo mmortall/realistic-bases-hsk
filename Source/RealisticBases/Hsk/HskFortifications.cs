@@ -624,7 +624,7 @@ namespace RealisticBasesHSK
                         if (b.Faction == faction) continue;
                         if (b.Faction != null && b.Faction != Faction.OfAncients && b.Faction != Faction.OfAncientsHostile) continue;
                         if (b.def.mineable || b.def.building?.isNaturalRock == true || b.def.IsSmoothed) continue;
-                        if (b.def == ThingDefOf.SteamGeyser) continue;
+                        if (!b.def.destroyable || b is IThingHolder || b.def == ThingDefOf.SteamGeyser) continue;
                         b.Destroy(DestroyMode.Vanish);
                         cleared++;
                     }

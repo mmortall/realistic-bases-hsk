@@ -133,13 +133,22 @@ namespace RealisticBases.Integration
         public static bool IsClearableRuin(Building edifice, Map map = null)
         {
             if (edifice == null || edifice.def == null || !edifice.def.destroyable) return false;
+            if (edifice.def.size != IntVec2.One) return false;
             if (edifice.def.building?.isNaturalRock == true || edifice.def.building?.isResourceRock == true) return false;
             if (edifice.def == ThingDefOf.SteamGeyser) return false;
             if (edifice is IThingHolder) return false;
             // Never touch hostile ancient shrines (AncientDanger) or faction-owned buildings.
             if (edifice.Faction != null && edifice.Faction != Faction.OfAncients) return false;
-            // Skip roofed ruins (prevents collapsing ancient roofs and preserves enclosed AncientDanger shrines).
-            if (map != null && edifice.Position.InBounds(map) && edifice.Position.Roofed(map)) return false;
+            // Skip roofed ruins and any roof-holder adjacent to a roofed tile (preserves AncientDanger shrines and prevents roof collapses).
+            if (map != null && edifice.Position.InBounds(map))
+            {
+                if (edifice.Position.Roofed(map)) return false;
+                if (edifice.def.holdsRoof)
+                {
+                    foreach (IntVec3 adj in GenAdj.CellsAdjacent8Way(edifice))
+                        if (adj.InBounds(map) && adj.Roofed(map)) return false;
+                }
+            }
             string name = edifice.def.defName ?? string.Empty;
             return edifice.def == ThingDefOf.Wall || edifice.def.IsDoor ||
                 string.Equals(name, "Column", StringComparison.Ordinal) ||
@@ -150,7 +159,8 @@ namespace RealisticBases.Integration
             bool? hasHeavyBridgeOverride = null, bool[] nearDeepOrMovingWater = null)
         {
             if (terrain == null || terrain.temporary || terrain.passability == Traversability.Impassable) return false;
-            if (map != null && map.terrainGrid.UnderTerrainAt(cell) != null) return false;
+            if (map != null && (map.terrainGrid.UnderTerrainAt(cell) != null || map.terrainGrid.FoundationAt(cell) != null))
+                return false;
             string name = terrain.defName ?? string.Empty;
             if (terrain.IsWater)
             {
@@ -183,10 +193,10 @@ namespace RealisticBases.Integration
                 }
                 return true;
             }
-            // Soft land terrains that cannot hold heavy walls until filled/drained.
+            // Non-fertile soft land terrains that cannot hold heavy walls until filled.
+            if (terrain.fertility >= 0.7f) return false;
             return string.Equals(name, "Mud", StringComparison.Ordinal) ||
-                string.Equals(name, "SoftSand", StringComparison.Ordinal) ||
-                string.Equals(name, "MarshyTerrain", StringComparison.Ordinal);
+                string.Equals(name, "SoftSand", StringComparison.Ordinal);
         }
 
         internal static string Compact(IEnumerable<string> values)
