@@ -665,7 +665,7 @@ namespace RealisticBases.Planning
             int minimumTurretWatts = input.Catalog.TryGet("Turret_MiniTurret", out CatalogDef minimumTurret)
                 ? minimumTurret.BasePowerConsumption : int.MaxValue;
             List<P4BPost> posts = (layout.ApproachDefense?.Posts ?? new P4BPost[0]).ToList();
-            var crossings = posts.GroupBy(p => p.AccessGate)
+            var rawCrossings = posts.GroupBy(p => p.AccessGate)
                 .Select(g =>
                 {
                     P4BAttackSide side = layout.ApproachDefense.Sides.Where(s => g.Any(p => p.Side == s.Id))
@@ -674,10 +674,21 @@ namespace RealisticBases.Planning
                         Exposure = side.Samples.Count, Posts = g.Count() };
                 })
                 .OrderByDescending(c => c.Exposure).ThenBy(c => c.AccessGate).ThenBy(c => c.Outward).ToList();
+            // Round-robin interleave crossings by perimeter side (north/south/east/west) so turrets spread
+            // across all exposed fronts instead of clustering all batteries onto a single corner/side.
+            var bySide = rawCrossings.GroupBy(c => c.Side)
+                .OrderByDescending(g => g.Max(c => c.Exposure)).ThenBy(g => g.Key, StringComparer.Ordinal)
+                .Select(g => g.ToList()).ToList();
+            var crossings = rawCrossings.Take(0).ToList();
+            int maxPerSide = bySide.Count > 0 ? bySide.Max(g => g.Count) : 0;
+            for (int round = 0; round < maxPerSide; round++)
+                for (int si = 0; si < bySide.Count; si++)
+                    if (round < bySide[si].Count) crossings.Add(bySide[si][round]);
             if (crossings.Count == 0 && layout.ApproachDefense == null && fieldWall != null)
                 crossings.Add(new { AccessGate = fieldWall.OuterGate, Outward = new GridPoint(
                     Math.Sign(fieldWall.OuterGate.X - fieldWall.InnerGate.Value.X),
                     Math.Sign(fieldWall.OuterGate.Z - fieldWall.InnerGate.Value.Z)), Side = "field", Exposure = 1, Posts = 1 });
+            int minBatterySize = bySide.Count >= 2 ? 2 : 3;
             bool fullCountDefenseReserve = input.Requirements.DefenseReserveWatts >=
                 OrdinarySettlementPopulation.EstimateDefenseReserveWatts(input.Requirements.Stage);
             P4BTurretPlan TryPlanGroup(string side, GridPoint? gate, bool miniOnly, bool heavyOnly,
@@ -708,7 +719,7 @@ namespace RealisticBases.Planning
                         RefreshCoverage(planningContext, groups);
                     }
                     int count = 0;
-                    while (count < 3)
+                    while (count < minBatterySize)
                     {
                         P4BTurretPlan next = TryPlanGroup(crossing.Side, crossing.AccessGate,
                             true, false, true, spacingLevel, out string reason);
@@ -727,14 +738,14 @@ namespace RealisticBases.Planning
                             powerLimitedGates.Add(crossings[i].AccessGate);
                             if (i > crossingIndex)
                                 decisions.Add(crossings[i].AccessGate + "/" + crossings[i].Side +
-                                    ":power_headroom_shortfall=3_unattempted");
+                                    ":power_headroom_shortfall=" + minBatterySize + "_unattempted");
                         }
                         decisions.Add(crossing.AccessGate + "/" + crossing.Side +
                             ":power_headroom_incomplete_battery_removed placed=" + placedBeforeRemoval +
-                            "/3 final=0/3 shortfall=3");
+                            "/" + minBatterySize + " final=0/" + minBatterySize + " shortfall=" + minBatterySize);
                         break;
                     }
-                    if (count >= 3)
+                    if (count >= minBatterySize)
                     {
                         complete = true;
                         decisions.Add(crossing.AccessGate + "/" + crossing.Side +
@@ -743,7 +754,7 @@ namespace RealisticBases.Planning
                     else
                     {
                         decisions.Add(crossing.AccessGate + "/" + crossing.Side +
-                            ":spacingLevel=" + spacingLevel + " incomplete_battery_removed count=" + count + "/3");
+                            ":spacingLevel=" + spacingLevel + " incomplete_battery_removed count=" + count + "/" + minBatterySize);
                     }
                 }
                 if (!complete && !powerHeadroomStopped)
@@ -761,8 +772,8 @@ namespace RealisticBases.Planning
                 if (powerHeadroomStopped) break;
                 int miniCount = groups.SelectMany(g => g.All).Count(g => g.AccessGate.HasValue &&
                     g.AccessGate.Value.Equals(crossing.AccessGate) && g.DefName == "Turret_MiniTurret");
-                if (miniCount < 3) continue;
-                for (int heavyIndex = 0; heavyIndex < 3 && miniCount < 6; heavyIndex++)
+                if (miniCount < minBatterySize) continue;
+                for (int heavyIndex = 0; heavyIndex < 2 && miniCount < 6; heavyIndex++)
                 {
                     P4BTurretPlan heavy = TryPlanGroup(crossing.Side, crossing.AccessGate,
                         false, true, false, 0, out string reason);
@@ -777,7 +788,7 @@ namespace RealisticBases.Planning
                 if (powerHeadroomStopped) break;
                 int count = groups.SelectMany(g => g.All).Count(g => g.AccessGate.HasValue &&
                     g.AccessGate.Value.Equals(crossing.AccessGate) && g.DefName == "Turret_MiniTurret");
-                while (count >= 3 && count < 6)
+                while (count >= minBatterySize && count < 6)
                 {
                     P4BTurretPlan next = TryPlanGroup(crossing.Side, crossing.AccessGate,
                         true, false, false, 0, out string reason);

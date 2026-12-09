@@ -445,9 +445,11 @@ namespace RealisticBases.Planning
                 int farmlandLost = compoundCells.Count(c => terrain[c].Has(TerrainTraits.Fertile));
                 int protectedRing = LayoutExposure.ProtectedRing(terrain, edgeReach,
                     LayoutExposure.Union(field, compound), margin + 2, out int ring);
-                int score = requiredCrops * 4 - farmlandLost - (wall.Count * 2) + available / 8 + ProtectionWeight * protectedRing;
                 GridPoint center = new GridPoint((compound.MinX + compound.MaxX) / 2,
                     (compound.MinZ + compound.MaxZ) / 2);
+                int mapCenterDist = Math.Abs(center.X - terrain.Width / 2) + Math.Abs(center.Z - terrain.Height / 2);
+                int score = requiredCrops * 4 - farmlandLost - (wall.Count * 2) + available / 8
+                    + ProtectionWeight * protectedRing - mapCenterDist * 2;
                 int preferredRegion;
                 IEnumerable<GridPoint> anchorCells = interfaceRegions.TryGetValue(preferred.InnerGate, out preferredRegion)
                     ? regions[preferredRegion] : compoundPlaceable;

@@ -307,19 +307,22 @@ namespace RealisticBasesHSK
             int reserve = isMortar
                 ? 12
                 : (magSize <= 2
-                    ? Mathf.Clamp(magSize * 6, 4, 10)
-                    : Mathf.Clamp(magSize * 3, 20, Math.Max(20, ammoDef.stackLimit * 2)));
+                    ? Mathf.Clamp(magSize * 4, 4, 8)
+                    : Mathf.Clamp(magSize * 2, 20, Math.Max(20, ammoDef.stackLimit)));
             IntVec3 anchor = turret.InteractionCell.InBounds(map) ? turret.InteractionCell : turret.Position;
-            IntVec3 dropCell = PickDropCell(anchor, ammoDef, storageCells, map);
-            if (!dropCell.IsValid) return true;
 
             int remaining = reserve;
             while (remaining > 0)
             {
+                IntVec3 dropCell = PickDropCell(anchor, ammoDef, storageCells, map, settlement?.Faction ?? turret.Faction, isMortar);
+                if (!dropCell.IsValid) break;
                 int count = Math.Min(remaining, Math.Max(1, ammoDef.stackLimit));
                 Thing stack = ThingMaker.MakeThing(ammoDef);
                 stack.stackCount = count;
-                GenPlace.TryPlaceThing(stack, dropCell, map, ThingPlaceMode.Near, out Thing placed);
+                Building_Storage targetShelf = dropCell.GetEdifice(map) as Building_Storage;
+                ThingPlaceMode mode = targetShelf != null ? ThingPlaceMode.Direct : ThingPlaceMode.Near;
+                if (!GenPlace.TryPlaceThing(stack, dropCell, map, mode, out Thing placed) && mode == ThingPlaceMode.Direct)
+                    GenPlace.TryPlaceThing(stack, dropCell, map, ThingPlaceMode.Near, out placed);
                 if (placed != null) trackOwned?.Invoke(placed);
                 remaining -= count;
             }
@@ -439,29 +442,81 @@ namespace RealisticBasesHSK
             }
         }
 
-        private static IntVec3 PickDropCell(IntVec3 near, ThingDef ammoDef, IReadOnlyList<IntVec3> storageCells, Map map)
+        private static IntVec3 PickDropCell(IntVec3 near, ThingDef ammoDef, IReadOnlyList<IntVec3> storageCells, Map map, Faction faction, bool isMortar)
         {
+            // 1. Prefer an indoor storage shelf with free capacity from planned storageCells (nearby first, then anywhere in base).
+            IntVec3 bestShelfNear = IntVec3.Invalid;
+            int bestShelfNearDist = MaxReserveDistanceSquared + 1;
+            IntVec3 bestShelfAny = IntVec3.Invalid;
+            int bestShelfAnyDist = int.MaxValue;
+            IntVec3 bestIndoorFloor = IntVec3.Invalid;
+            int bestIndoorFloorDist = int.MaxValue;
+
             if (storageCells != null && storageCells.Count > 0)
             {
-                IntVec3 best = IntVec3.Invalid;
-                int bestDist = MaxReserveDistanceSquared + 1;
                 for (int i = 0; i < storageCells.Count; i++)
                 {
                     IntVec3 c = storageCells[i];
                     if (!c.InBounds(map)) continue;
                     int d2 = c.DistanceToSquared(near);
-                    if (d2 >= bestDist) continue;
                     Building_Storage shelf = c.GetEdifice(map) as Building_Storage;
-                    bool ok = shelf != null
-                        ? c.Walkable(map) && (ammoDef == null || shelf.GetStoreSettings().AllowedToAccept(ammoDef))
-                        : c.Standable(map) && c.GetEdifice(map) == null;
-                    if (!ok) continue;
-                    bestDist = d2;
-                    best = c;
+                    if (shelf != null)
+                    {
+                        if (!HasShelfCapacity(map, c, shelf, ammoDef)) continue;
+                        if (d2 < bestShelfNearDist) { bestShelfNearDist = d2; bestShelfNear = c; }
+                        if (d2 < bestShelfAnyDist) { bestShelfAnyDist = d2; bestShelfAny = c; }
+                    }
+                    else if (c.Standable(map) && c.GetEdifice(map) == null && c.Roofed(map) && d2 < bestIndoorFloorDist)
+                    {
+                        bestIndoorFloorDist = d2;
+                        bestIndoorFloor = c;
+                    }
                 }
-                if (best.IsValid) return best;
             }
-            return near.InBounds(map) ? near : IntVec3.Invalid;
+            if (bestShelfNear.IsValid) return bestShelfNear;
+            if (bestShelfAny.IsValid) return bestShelfAny;
+
+            // 2. Scan all faction Building_Storage shelves on the map so upgraded turrets also stow ammo on shelves, not outdoors on grass.
+            if (faction != null)
+            {
+                IntVec3 bestMapShelf = IntVec3.Invalid;
+                int bestMapShelfDist = int.MaxValue;
+                foreach (Building_Storage shelf in map.listerThings.ThingsInGroup(ThingRequestGroup.BuildingArtificial)
+                    .OfType<Building_Storage>().Where(s => s.Faction == faction && s.Spawned))
+                {
+                    foreach (IntVec3 c in shelf.AllSlotCells())
+                    {
+                        if (!c.InBounds(map) || !HasShelfCapacity(map, c, shelf, ammoDef)) continue;
+                        int d2 = c.DistanceToSquared(near);
+                        if (d2 < bestMapShelfDist) { bestMapShelfDist = d2; bestMapShelf = c; }
+                    }
+                }
+                if (bestMapShelf.IsValid) return bestMapShelf;
+            }
+
+            if (bestIndoorFloor.IsValid) return bestIndoorFloor;
+
+            // 3. Only drop beside the gun for mortars (shells right by the mortar) or if the base has zero shelves/storage.
+            return isMortar && near.InBounds(map) ? near : IntVec3.Invalid;
+        }
+
+        private static bool HasShelfCapacity(Map map, IntVec3 cell, Building_Storage shelf, ThingDef itemDef)
+        {
+            if (!cell.Walkable(map)) return false;
+            if (itemDef != null && !shelf.GetStoreSettings().AllowedToAccept(itemDef)) return false;
+            int maxItems = Math.Max(1, shelf.def?.building?.maxItemsInCell ?? 1);
+            int curItems = 0;
+            List<Thing> things = cell.GetThingList(map);
+            for (int i = 0; i < things.Count; i++)
+            {
+                if (things[i].def.category == ThingCategory.Item)
+                {
+                    if (itemDef != null && things[i].def == itemDef && things[i].stackCount < itemDef.stackLimit)
+                        return true;
+                    curItems++;
+                }
+            }
+            return curItems < maxItems;
         }
     }
 }
