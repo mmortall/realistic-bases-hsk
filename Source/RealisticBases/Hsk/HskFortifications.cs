@@ -48,15 +48,18 @@ namespace RealisticBasesHSK
             int movedAnimals = EjectWildAnimals(map, faction);
             string chokeSummary = HskChokepointMinelayer.Apply(map, faction, tech);
             string passAuditSummary = FortGrid.RunFinalPassabilityAudit(map, faction, tech);
+            string vehicleSummary = HskVehicles.Apply(map, settlement, faction, tech, ammoProvider);
 
             if (clearedPlants + upgradedWalls + pavedCells + irrigation + upgradedTurrets + embrasures + obstacles + siege + movedAnimals > 0
                 || !string.IsNullOrEmpty(livingSummary) || !string.IsNullOrEmpty(economySummary)
-                || !string.IsNullOrEmpty(rolesSummary) || !string.IsNullOrEmpty(chokeSummary))
+                || !string.IsNullOrEmpty(rolesSummary) || !string.IsNullOrEmpty(chokeSummary)
+                || !string.IsNullOrEmpty(vehicleSummary))
             {
                 map.powerNetManager.UpdatePowerNetsAndConnections_First();
                 PowerAllTurrets(map, faction);
                 map.reachability?.ClearCache();
-                Log.Message($"[RealisticBasesHSK] Post-spawn on {settlement.Label} ({tech}, embrasuresDoctrine={useEmbrasureDoctrine}): clearedPlants={clearedPlants}, walls/doors={upgradedWalls}, paved/plowed={pavedCells}, irrigation={irrigation}, turrets={upgradedTurrets}, embrasures/traps={embrasures}, obstacles={obstacles}, siege={siege}, {livingSummary}, roofs={roofsUpgraded}, {economySummary}, {rolesSummary}, {chokeSummary}, {passAuditSummary}, movedAnimals={movedAnimals}");
+                string vehiclePart = string.IsNullOrEmpty(vehicleSummary) ? string.Empty : vehicleSummary + ", ";
+                Log.Message($"[RealisticBasesHSK] Post-spawn on {settlement.Label} ({tech}, embrasuresDoctrine={useEmbrasureDoctrine}): clearedPlants={clearedPlants}, walls/doors={upgradedWalls}, paved/plowed={pavedCells}, irrigation={irrigation}, turrets={upgradedTurrets}, embrasures/traps={embrasures}, obstacles={obstacles}, siege={siege}, {livingSummary}, roofs={roofsUpgraded}, {economySummary}, {rolesSummary}, {chokeSummary}, {passAuditSummary}, {vehiclePart}movedAnimals={movedAnimals}");
             }
         }
 

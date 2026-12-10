@@ -232,6 +232,7 @@ namespace RealisticBases.AI
         }
 
         public IntVec3 SupportCenter => supportCenter;
+        internal bool HasCombatIntrusion => fieldIntrusionNow || compoundIntrusionNow;
         internal IReadOnlyList<KeyValuePair<string, IntVec3>> P5HostilePerimeterApproaches(Pawn hostile)
         {
             var result = new List<KeyValuePair<string, IntVec3>>();

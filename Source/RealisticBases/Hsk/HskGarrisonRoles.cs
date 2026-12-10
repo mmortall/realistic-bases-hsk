@@ -188,7 +188,7 @@ namespace RealisticBasesHSK
             }
         }
 
-        private static void EquipSoldierUniform(Pawn p, TechLevel tech, int seed)
+        internal static void EquipSoldierUniform(Pawn p, TechLevel tech, int seed)
         {
             if (p.apparel == null || tech < TechLevel.Medieval) return;
             string[] bodyDefs;
