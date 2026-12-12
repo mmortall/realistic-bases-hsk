@@ -649,7 +649,7 @@ namespace RealisticBasesHSK
         {
             if (stage < SettlementTechStageLevel.IndustrialEarly) return 0;
             List<ThingDef> pool = DefDatabase<DefensePoolDef>.AllDefsListForReading
-                .Where(d => d != null && d.Matches(settlement, stage))
+                .Where(d => d != null && d.Matches(faction, faction?.def?.techLevel ?? TechLevel.Undefined))
                 .OrderByDescending(d => d.priority).ThenBy(d => d.defName, StringComparer.Ordinal)
                 .SelectMany(d => d.turrets ?? Enumerable.Empty<string>())
                 .Where(n => n != "Turret_MiniTurret")

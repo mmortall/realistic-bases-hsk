@@ -1,0 +1,11 @@
+{
+  "name": "Realistic Bases",
+  "issues": "RimWorld-mods-patches/realistic-bases",
+  "mods": [
+    { "packageId": "romangr.realisticbases", "name": "Realistic Bases", "source": "self" },
+    {
+      "packageId": "rwmt.multiplayer", "name": "Multiplayer", "embed": true,
+      "release": "RimWorld-mods-patches/Multiplayer@integration-latest", "asset": "Multiplayer-mod-*.zip"
+    }
+  ]
+}

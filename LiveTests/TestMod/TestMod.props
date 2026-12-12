@@ -1,0 +1,6 @@
+<Project>
+  <!-- The test mod implements Realistic Bases' provider interfaces; the mod brings its own assembly to the game. -->
+  <ItemGroup>
+    <Reference Include="RealisticBases" HintPath="$(MSBuildThisFileDirectory)../../Assemblies/RealisticBases.dll" Private="false" />
+  </ItemGroup>
+</Project>

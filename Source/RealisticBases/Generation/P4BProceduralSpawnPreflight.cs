@@ -74,8 +74,11 @@ namespace RealisticBases.Generation
             SettlementLoadout loadout = LayoutLoadoutModel.Build(input, layout);
             errors = ProceduralLayoutValidator.ValidateLoadout(input, layout, loadout);
             if (!loadout.Success || errors.Count != 0)
+            {
+                string budget = string.Join(";", loadout.Diagnostics.Where(d => d.StartsWith("budget_value", System.StringComparison.Ordinal)));
                 return new P4BProceduralSpawnPreflightResult("invalid_loadout:" + loadout.Rejection + ":" +
-                    string.Join(",", errors) + " " + string.Join(";", loadout.Diagnostics.Where(d => d.StartsWith("budget_value"))), loadout, new P4BSpawnGuardLookup[0]);
+                    string.Join(",", errors) + (budget.Length > 0 ? " " + budget : string.Empty), loadout, new P4BSpawnGuardLookup[0]);
+            }
 
             List<P4BTurretPlan> turrets = (layout.Turret?.All ?? Enumerable.Empty<P4BTurretPlan>()).ToList();
             if (!includeGuardLookups || layout.ApproachDefense == null || turrets.Count == 0)

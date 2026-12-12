@@ -14,6 +14,7 @@ internal static class Program
         Run("P5 actual offers reserve full legal storage and value without truncation", P5StockTests.Capacity);
         Run("P5 reserve ledger caps re-entry at the unload remainder", P5StockTests.ReserveLedger);
         Run("P5.4 re-entry restores survivors only and conserves carried goods", P5EncounterArchiveTests.Roster);
+        Run("P5.4 archived residents are held for a quadrum, and the last one always", P5EncounterArchiveTests.ResidentHold);
         Run("P5.4 asset state returns as archived and never refills", P5EncounterArchiveTests.Assets);
         Run("P5.4 revisits pin storage demand and match assets on a changed layout", P5EncounterArchiveTests.Matching);
         Run("P5 food uses nutrition and preserves larger finite reserves", P5ReadinessTests.Food);

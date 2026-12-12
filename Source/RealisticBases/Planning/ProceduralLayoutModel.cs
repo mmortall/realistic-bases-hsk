@@ -322,7 +322,8 @@ namespace RealisticBases.Planning
         public static LayoutRequirements FromProfile(PhysicalSettlementProfile profile, LayoutClimate climate,
             HousingStandard housing = HousingStandard.Barracks, SettlementTechStage stage = null,
             OrdinarySettlementBudget populationBudget = null, int? mortarBiasPercent = null,
-            int saleStorageStacks = 0, int salePerishableStacks = 0, int retainedStorageStacks = 0, int retainedPerishableStacks = 0)
+            int saleStorageStacks = 0, int salePerishableStacks = 0, int retainedStorageStacks = 0, int retainedPerishableStacks = 0,
+            double? dailyNutritionPerResident = null)
         {
             if (profile == null) throw new ArgumentNullException(nameof(profile));
             List<KeyValuePair<LayoutRoomKind, int>> floors = new List<KeyValuePair<LayoutRoomKind, int>>();
@@ -337,7 +338,9 @@ namespace RealisticBases.Planning
             int residents = populationBudget?.Residents ?? profile.Residents;
             int equipment = populationBudget?.EquipmentValue ??
                 Math.Max(profile.Budget.EquipmentValue, DefaultEquipmentValueLimit(residents, resolved, climate));
-            int fieldCells = (int)Math.Ceiling(residents * profile.DailyNutritionPerResident /
+            double dailyNutrition = dailyNutritionPerResident.HasValue && P5Readiness.Positive(dailyNutritionPerResident.Value)
+                ? dailyNutritionPerResident.Value : profile.DailyNutritionPerResident;
+            int fieldCells = (int)Math.Ceiling(residents * dailyNutrition /
                 profile.EffectiveNutritionPerCropCellPerDay);
             return new LayoutRequirements(residents, profile.Capabilities, housing, climate,
                 mortarBiasPercent ?? (electric ? 50 : 0), 60 + residents * (electric ? 70 : 35), fieldCells, floors, resolved,
@@ -350,7 +353,7 @@ namespace RealisticBases.Planning
                 defenseImportReserveValue: populationBudget?.DefenseImportReserveValue ?? 0,
                 baseImportValueLimit: populationBudget == null ? profile.Budget.ImportValueLimit :
                     populationBudget.ImportValue - populationBudget.DefenseImportReserveValue,
-                dailyNutritionPerResident: profile.DailyNutritionPerResident,
+                dailyNutritionPerResident: dailyNutrition,
                 firstHarvestDays: (int)Math.Ceiling(profile.FirstHarvestDays));
         }
 
@@ -498,7 +501,8 @@ namespace RealisticBases.Planning
 
         public ProceduralLayoutInput(LayoutRequirements requirements, TerrainSnapshot terrain, ulong seed, TechCatalog catalog,
             LayoutFortificationReservation fortification = null, LayoutSearchBudget budget = null, LayoutLocalResources resources = null,
-            P4DQuestContract questContract = null, ILayoutEngine engine = null, int plannerDegree = 1)
+            P4DQuestContract questContract = null, ILayoutEngine engine = null, int plannerDegree = 1,
+            IReadOnlyList<string> customTurretPool = null, string customMortarDefName = null)
         {
             if (plannerDegree < 1 || plannerDegree > 8) throw new ArgumentOutOfRangeException(nameof(plannerDegree));
             Engine = engine ?? ClustersLayoutEngine.Instance;
@@ -513,6 +517,9 @@ namespace RealisticBases.Planning
             Fortification = fortification ?? new LayoutFortificationReservation();
             Budget = budget ?? LayoutSearchBudget.ForPopulation(requirements.Residents);
             Resources = resources ?? LayoutLocalResources.Default;
+            CustomTurretPool = new ReadOnlyCollection<string>((customTurretPool ?? Enumerable.Empty<string>())
+                .Where(s => !string.IsNullOrEmpty(s)).Distinct(StringComparer.Ordinal).ToList());
+            CustomMortarDefName = string.IsNullOrEmpty(customMortarDefName) ? null : customMortarDefName;
             Digest = ComputeDigest();
         }
 
@@ -528,6 +535,8 @@ namespace RealisticBases.Planning
         public LayoutFortificationReservation Fortification { get; }
         public LayoutSearchBudget Budget { get; }
         public LayoutLocalResources Resources { get; }
+        public IReadOnlyList<string> CustomTurretPool { get; }
+        public string CustomMortarDefName { get; }
         public string Digest { get; }
         // Deterministic from the other inputs; computed once and shared by planner and validator.
         public LayoutEquipment Equipment => equipment ?? (equipment = LayoutEquipment.Resolve(this));
@@ -543,6 +552,13 @@ namespace RealisticBases.Planning
             hash = StableHash.Add(hash, Catalog.Digest);
             hash = StableHash.Add(hash, Resources.Digest);
             hash = StableHash.Add(hash, Seed);
+            if (CustomTurretPool.Count > 0)
+            {
+                hash = StableHash.Add(hash, "custom-turret-pool");
+                hash = CatalogDef.AddList(hash, CustomTurretPool);
+            }
+            if (!string.IsNullOrEmpty(CustomMortarDefName))
+                hash = StableHash.Add(hash, "custom-mortar:" + CustomMortarDefName);
             LayoutFortificationReservation f = Fortification;
             foreach (int value in new[] { f.WallLayers, f.Setback, f.OuterClearance, f.VestibuleDepth, f.DesiredGates, f.MinimumGates })
                 hash = StableHash.Add(hash, value);
@@ -679,7 +695,7 @@ namespace RealisticBases.Planning
             Add(wanted, requirements, LayoutRoomKind.Kitchen, Ceil(r, 8));
             Add(wanted, requirements, kit.Refrigerated ? LayoutRoomKind.Freezer : LayoutRoomKind.Pantry,
                 Math.Max(12, 6 * r) + requirements.SalePerishableStacks + requirements.RetainedPerishableStacks);
-            // HSK change: a kit without a table or seat (Neolithic in HSK) has no dining room; residents eat where they stand.
+            // Skip the dining room when the resolved kit has no table or seat.
             if (kit.DefFor(SettlementRole.Table) != null && kit.DefFor(SettlementRole.Seat) != null)
                 Add(wanted, requirements, LayoutRoomKind.Dining, r);
             // Every distinct craft bench once, then more benches up to the population target.
@@ -1150,12 +1166,24 @@ namespace RealisticBases.Planning
             public int StacksPerCell = 1;
         }
 
+        // Returns the clearance gap (>= 1) from the bench footprint to its interaction cell for modelled
+        // straight-ahead (0,0,-Z) or rear-access (0,0,+Z, rotated 180 degrees at spawn) offsets, or 0 if unsupported.
+        internal static int InteractionForwardGap(CatalogDef def)
+        {
+            if (def == null || !def.HasInteractionCell) return 0;
+            if (def.InteractionOffset.X != 0 || def.InteractionOffset.Z == 0) return 0;
+            int gap = def.InteractionOffset.Z < 0
+                ? -def.InteractionOffset.Z - (def.SizeZ - 1) / 2
+                : def.InteractionOffset.Z - def.SizeZ / 2;
+            return gap >= 1 ? gap : 0;
+        }
+
         // Footprint along the wall (SizeX) and into the room (SizeZ), vanilla north rotation.
         private static Template From(CatalogDef def, LayoutFixtureKind kind, SettlementRole? role, bool blocking = false)
         {
             if (def == null) return null;
-            // Only straight-ahead interaction offsets are modelled (every Core bench uses (0,0,-1)).
-            if (def.HasInteractionCell && (def.InteractionOffset.X != 0 || def.InteractionOffset.Z == 0)) return null;
+            int forwardGap = def.HasInteractionCell ? InteractionForwardGap(def) : 0;
+            if (def.HasInteractionCell && forwardGap < 1) return null;
             return new Template
             {
                 Definition = def,
@@ -1168,7 +1196,7 @@ namespace RealisticBases.Planning
                 Fuel = def.Fuel.Count > 0,
                 Blocking = blocking || def.Passability != CatalogPassability.Standable,
                 Interaction = def.HasInteractionCell,
-                Forward = def.HasInteractionCell ? Math.Max(1, Math.Abs(def.InteractionOffset.Z) - (def.SizeZ - 1) / 2) : 0,
+                Forward = forwardGap,
                 WallMounted = def.ThingClass == LayoutKit.CoolerThingClass,
                 SupportsSeat = def.SupportsSeatedWork,
                 StacksPerCell = Math.Max(1, def.MaxItemsInCell)

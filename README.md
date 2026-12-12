@@ -92,3 +92,16 @@ The build outputs directly to `Assemblies/RealisticBases.dll`.
 - Adapted and extended for RimWorld 1.7 + Hardcore-SK + Combat Extended.
 - Licensed under the [Apache License 2.0](LICENSE). Forks, addons, and redistribution in modpacks are
   allowed under its terms.
+
+## Public API
+
+Other mods integrate only through the public types of the `RealisticBases.Api` namespace
+([`Source/RealisticBases/Api/`](Source/RealisticBases/Api/)):
+
+- `RealisticBasesApi.Register…`/`Unregister…` for sizing, defense, ammunition, research, nutrition and
+  weapon-downgrade providers, and post-spawn hooks. The interfaces, their `Priority` ordering, and the
+  context and result types they use are part of the API.
+- `DefensePoolDef`: XML turret and mortar pools by tech level and faction.
+
+Public types outside that namespace are internal to the mod and can change in any release. A breaking API
+change bumps the minor version below 1.0 and the major version from 1.0 on.

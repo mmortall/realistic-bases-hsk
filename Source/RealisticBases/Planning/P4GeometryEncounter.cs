@@ -13,7 +13,8 @@ namespace RealisticBases.Planning
             IEnumerable<GridPoint> enclosure, IEnumerable<GridPoint> perimeterWalls,
             IEnumerable<KeyValuePair<GridPoint, GridPoint>> gates,
             IEnumerable<GridPoint> publicCirculation, IEnumerable<GridPoint> magazineCandidates,
-            GridPoint? mortarCell = null, GridPoint? mortarInteraction = null, IEnumerable<ArtilleryPosition> artillery = null)
+            GridPoint? mortarCell = null, GridPoint? mortarInteraction = null, IEnumerable<ArtilleryPosition> artillery = null,
+            IReadOnlyList<string> mortarShells = null)
         {
             LayoutDigest = layoutDigest ?? string.Empty;
             Profile = profile ?? throw new ArgumentNullException(nameof(profile));
@@ -28,6 +29,8 @@ namespace RealisticBases.Planning
             Artillery = (artillery ?? (mortarCell.HasValue && mortarInteraction.HasValue ?
                 new[] { new ArtilleryPosition("mortar", mortarCell.Value, mortarInteraction.Value, MagazineCandidates.FirstOrDefault()) } :
                 Enumerable.Empty<ArtilleryPosition>())).ToList().AsReadOnly();
+            MortarShells = new ReadOnlyCollection<string>((mortarShells ?? Enumerable.Empty<string>())
+                .Where(s => !string.IsNullOrEmpty(s)).Distinct(StringComparer.Ordinal).ToList());
         }
 
         public string LayoutDigest { get; }
@@ -41,6 +44,7 @@ namespace RealisticBases.Planning
         public GridPoint? MortarCell { get; }
         public GridPoint? MortarInteraction { get; }
         public IReadOnlyList<ArtilleryPosition> Artillery { get; }
+        public IReadOnlyList<string> MortarShells { get; }
 
         private static IReadOnlyList<GridPoint> Copy(IEnumerable<GridPoint> points) =>
             new ReadOnlyCollection<GridPoint>((points ?? Enumerable.Empty<GridPoint>()).Distinct().OrderBy(c => c).ToList());
@@ -121,10 +125,14 @@ namespace RealisticBases.Planning
             List<CombatSupply> supplies = new List<CombatSupply>();
             if (input.Profile.MortarCapable)
             {
-                supplies.Add(new CombatSupply("Shell_HighExplosive", input.Profile.HeShells, StockPurpose.OperatingReserve,
+                string primaryShell = input.MortarShells.Count > 0 ? input.MortarShells[0] : "Shell_HighExplosive";
+                string secondaryShell = input.MortarShells.Count > 0
+                    ? (input.MortarShells.Count > 1 ? input.MortarShells[1] : null)
+                    : "Shell_Incendiary";
+                supplies.Add(new CombatSupply(primaryShell, input.Profile.HeShells, StockPurpose.OperatingReserve,
                     "declared firing duty"));
-                if (input.Profile.IncendiaryShells > 0)
-                    supplies.Add(new CombatSupply("Shell_Incendiary", input.Profile.IncendiaryShells, StockPurpose.OperatingReserve,
+                if (input.Profile.IncendiaryShells > 0 && !string.IsNullOrEmpty(secondaryShell))
+                    supplies.Add(new CombatSupply(secondaryShell, input.Profile.IncendiaryShells, StockPurpose.OperatingReserve,
                         "bounded contingency"));
                 if (input.Profile.ReinforcedBarrels > 0)
                     supplies.Add(new CombatSupply("ReinforcedBarrel", input.Profile.ReinforcedBarrels, StockPurpose.OperatingReserve,

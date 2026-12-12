@@ -5,6 +5,20 @@ using RealisticBases.Planning;
 
 internal static class P5EncounterArchiveTests
 {
+    // Live test RBG07: the next settlement of a faction took residents another
+    // settlement had just archived.
+    public static void ResidentHold()
+    {
+        const int archived = 120000;
+        Check(P5ResidentHold.Held(archived, archived, 7));
+        Check(P5ResidentHold.Held(archived, archived + P5ResidentHold.Ticks - 1, 7));
+        Check(!P5ResidentHold.Held(archived, archived + P5ResidentHold.Ticks, 7));
+        // The last resident an archive lists stays, however long ago.
+        Check(P5ResidentHold.Held(archived, archived + 10 * P5ResidentHold.Ticks, 1));
+        // No archive, nothing held.
+        Check(!P5ResidentHold.Held(-1, archived, 7));
+    }
+
     // The 2026-10-13 live failure: same-tick re-entry substituted residents and
     // native generation added personal meals (46 -> 57 -> 52).
     public static void Roster()

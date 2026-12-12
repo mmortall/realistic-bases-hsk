@@ -3,8 +3,8 @@
 	<RealisticBases.Api.DefensePoolDef>
 		<defName>RB_HSK_DefensePool_Industrial</defName>
 		<priority>10</priority>
-		<minStage>IndustrialEarly</minStage>
-		<maxStage>IndustrialLate</maxStage>
+		<minTechLevel>Industrial</minTechLevel>
+		<maxTechLevel>Industrial</maxTechLevel>
 		<turrets>
 			<li>Turret_Autocannon</li>
 			<li>NavalGunTurretGun</li>
@@ -18,8 +18,8 @@
 	<RealisticBases.Api.DefensePoolDef>
 		<defName>RB_HSK_DefensePool_Spacer</defName>
 		<priority>20</priority>
-		<minStage>Spacer</minStage>
-		<maxStage>Spacer</maxStage>
+		<minTechLevel>Spacer</minTechLevel>
+		<maxTechLevel>Archotech</maxTechLevel>
 		<turrets>
 			<li>Turret_Blaster</li>
 			<li>Turret_Sniper</li>

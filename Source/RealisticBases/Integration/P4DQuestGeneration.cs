@@ -377,6 +377,7 @@ namespace RealisticBases.Integration
                 var stage = TechStageModel.Create(map.ParentFaction.def.techLevel >= TechLevel.Industrial
                     ? SettlementTechStageLevel.IndustrialMid : SettlementTechStageLevel.Neolithic);
                 TechCatalog catalog = P4ARuntimeCatalog.Capture();
+                stage = TechStageModel.ApplyResearchProviders(stage, catalog.Research, context.Contract.Seed);
                 LayoutRequirements requirements = context.Contract.Requirements(stage,
                     P4AMapPlanner.CaptureClimate(map), catalog);
                 TerrainSnapshot terrain = P1MapPlanner.Capture(map);

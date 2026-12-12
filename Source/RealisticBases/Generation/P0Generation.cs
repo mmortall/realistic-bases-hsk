@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using RealisticBases.Api;
 using RealisticBases.Core;
 using RealisticBases.Persistence;
 using RealisticBases.AI;
@@ -111,6 +112,7 @@ namespace RealisticBases.Generation
         internal static int LastGeneratedMapId = -1;
         internal static SettlementTechStageLevel LastGeneratedStage = SettlementTechStageLevel.IndustrialEarly;
         internal static bool LastGeneratedProcedural;
+        internal static ulong LastGeneratedSeed;
 
         internal static SettlementTechStageLevel FallbackStage(TechLevel tech)
         {
@@ -141,6 +143,7 @@ namespace RealisticBases.Generation
             // P4A is the ordinary generator; vanilla is the fallback when it fails.
             string fallbackReason = null;
             SettlementTechStageLevel resolvedStage = FallbackStage(settlement.Faction.def.techLevel);
+            ulong? settlementSeed = null;
             try
             {
                 int requestedLayers = RealisticBasesMod.Settings.forceP4WallLayersNext;
@@ -148,6 +151,7 @@ namespace RealisticBases.Generation
                 RealisticBasesMod.Settings.probeProceduralNext = false;
                 P4AMapPlanningRun run = P4AMapPlanner.Run(map, settlement, layers);
                 if (run?.Input?.Equipment?.Kit?.Stage != null) resolvedStage = run.Input.Equipment.Kit.Stage.Level;
+                settlementSeed = run?.Input?.Seed;
                 if (!run.Result.Success)
                 {
                     P2Log.Error("PROCEDURAL_PLAN_REJECT", "map=" + map.uniqueID + " mutationCount=0 diagnostics=" +
@@ -197,7 +201,22 @@ namespace RealisticBases.Generation
                 LastGeneratedStage = resolvedStage;
                 LastGeneratedProcedural = fallbackReason == null;
                 if (fallbackReason != null) RunVanillaFallback(map, settlement, parms, fallbackReason);
+                // HSK: post-spawn hooks run from RB_P0_SettlementPower, after vanilla power GenSteps,
+                // so fortification hooks see the final power net. The seed is kept for that call.
+                LastGeneratedSeed = settlementSeed ?? ResolveSettlementSeed(settlement);
             }
+        }
+
+        internal static ulong ResolveSettlementSeed(Settlement settlement)
+        {
+            P0WorldState worldState = Current.Game?.GetComponent<P0WorldState>();
+            if (worldState != null && settlement?.Faction != null)
+            {
+                PhysicalSettlementProfile profile = P2MapPlanner.SelectProfile(settlement.Faction);
+                string worldSeed = Find.World?.info?.seedString ?? string.Empty;
+                return worldState.GetOrCreateProceduralSeed(settlement, worldSeed, profile.Id, profile.Version);
+            }
+            return 0UL;
         }
 
         // A failed plan or spawn must never leave the settlement empty. Run
@@ -375,11 +394,9 @@ namespace RealisticBases.Generation
             if (settlement != null && settlement.Faction != null)
             {
                 bool sameMap = GenStep_P0Settlement.LastGeneratedMapId == map.uniqueID;
-                SettlementTechStageLevel stage = sameMap
-                    ? GenStep_P0Settlement.LastGeneratedStage
-                    : GenStep_P0Settlement.FallbackStage(settlement.Faction.def.techLevel);
                 bool usedProcedural = sameMap && GenStep_P0Settlement.LastGeneratedProcedural;
-                RealisticBases.Api.RealisticBasesApi.NotifyPostSpawn(map, settlement, stage, usedProcedural);
+                ulong seed = sameMap ? GenStep_P0Settlement.LastGeneratedSeed : GenStep_P0Settlement.ResolveSettlementSeed(settlement);
+                RealisticBasesApi.NotifyPostSpawn(map, settlement, settlement.Faction.def.techLevel, usedProcedural, seed);
             }
         }
     }

@@ -123,8 +123,6 @@ namespace RealisticBases.Planning
         private static readonly GridPoint[] Cardinal =
         { new GridPoint(0, -1), new GridPoint(-1, 0), new GridPoint(1, 0), new GridPoint(0, 1) };
 
-        internal static IReadOnlyList<string> ActiveTurretPoolOverride;
-
         public static IReadOnlyList<string> HeavyWeaponOrder(IEnumerable<GridPoint> targets, IEnumerable<GridPoint> positions,
             IEnumerable<string> previousGuns, double autocannonRange, double slugRange)
         {
@@ -140,20 +138,37 @@ namespace RealisticBases.Planning
             bool preferAuto = near >= longOnly;
             if (previous.Contains("Turret_Sniper") && !previous.Contains("Turret_Autocannon") && near > 0) preferAuto = true;
             if (previous.Contains("Turret_Autocannon") && !previous.Contains("Turret_Sniper") && longOnly > 0) preferAuto = false;
-            string[] vanilla = preferAuto ? new[] { "Turret_Autocannon", "Turret_Sniper", "Turret_MiniTurret" } :
+            return preferAuto ? new[] { "Turret_Autocannon", "Turret_Sniper", "Turret_MiniTurret" } :
                 new[] { "Turret_Sniper", "Turret_Autocannon", "Turret_MiniTurret" };
-            IReadOnlyList<string> pool = ActiveTurretPoolOverride;
-            if (pool == null || pool.Count == 0) return vanilla;
-            return pool.Concat(vanilla).Distinct(StringComparer.Ordinal).ToArray();
         }
 
-        public static IReadOnlyList<string> HeavyOnlyWeaponOrder(bool crossingHasStaffedSniper)
+        private static IReadOnlyList<string> ResolveTurretOrder(ProceduralLayoutInput input,
+            IEnumerable<GridPoint> targets, IEnumerable<Frame> frames, IEnumerable<P4BTurretPlan> previous,
+            CatalogDef autocannon, CatalogDef slug, bool miniOnly, bool heavyOnly, bool crossingHasStaffedSniper)
         {
-            string[] vanilla = crossingHasStaffedSniper
-                ? new[] { "Turret_Autocannon", "Turret_Sniper" } : new[] { "Turret_Sniper", "Turret_Autocannon" };
-            IReadOnlyList<string> pool = ActiveTurretPoolOverride;
-            if (pool == null || pool.Count == 0) return vanilla;
-            return pool.Where(n => n != "Turret_MiniTurret").Concat(vanilla).Distinct(StringComparer.Ordinal).ToArray();
+            if (input.CustomTurretPool.Count > 0)
+            {
+                if (miniOnly)
+                {
+                    List<string> compact = input.CustomTurretPool.Where(name =>
+                        input.Catalog.TryGet(name, out CatalogDef d) && d.SizeX == 1 && d.SizeZ == 1 && d.MinimumRange <= 0).ToList();
+                    if (compact.Count > 0) return compact;
+                    return input.CustomTurretPool;
+                }
+                if (heavyOnly)
+                {
+                    List<string> heavy = input.CustomTurretPool.Where(name =>
+                        input.Catalog.TryGet(name, out CatalogDef d) && (d.SizeX > 1 || d.SizeZ > 1 || d.MaximumRange > 28)).ToList();
+                    if (heavy.Count > 0) return heavy;
+                    return input.CustomTurretPool;
+                }
+                return input.CustomTurretPool;
+            }
+            return miniOnly ? new[] { "Turret_MiniTurret" } : heavyOnly
+                ? (crossingHasStaffedSniper ? new[] { "Turret_Autocannon", "Turret_Sniper" } :
+                    new[] { "Turret_Sniper", "Turret_Autocannon" })
+                : HeavyWeaponOrder(targets, frames.Select(f => f.Anchor),
+                    previous.Select(g => g.DefName), autocannon?.MaximumRange ?? 0, slug?.MaximumRange ?? 0);
         }
 
         public static IReadOnlyList<string> Validate(ProceduralLayoutInput input, ProceduralLayout layout,
@@ -507,12 +522,24 @@ namespace RealisticBases.Planning
             if (fieldWall == null && (!turret.AccessGate.HasValue || !turret.Outward.HasValue))
                 return new[] { "missing_access_or_side" };
             if (!input.Catalog.TryGet(turret.DefName, out CatalogDef def) ||
-                !input.Catalog.IsLegal(def, input.Equipment.Kit.Stage) || !def.AutonomousTurret ||
-                def.FuelCapacity <= 0 || def.FuelMultiplier <= 0 || def.FuelPerShot <= 0 ||
-                def.Fuel.Count != 1 || def.Fuel[0] != turret.FuelDefName ||
-                !input.Catalog.TryGet(turret.FuelDefName, out CatalogDef fuel) ||
-                !input.Catalog.IsLegal(fuel, input.Equipment.Kit.Stage))
+                !input.Catalog.IsLegal(def, input.Equipment.Kit.Stage) || !def.AutonomousTurret)
                 return new[] { "illegal_def_or_fuel" };
+            CatalogDef fuel = null;
+            if (def.TurretSupply == TurretSupplyKind.UnknownModded)
+                return new[] { "turret_supply_unknown" };
+            if (def.TurretSupply == TurretSupplyKind.NoneRequired)
+            {
+                if (!string.IsNullOrEmpty(turret.FuelDefName) || turret.LoadedFuelUnits != 0 || turret.ReserveFuelUnits != 0)
+                    return new[] { "illegal_def_or_fuel" };
+            }
+            else
+            {
+                if (def.FuelCapacity <= 0 || def.FuelMultiplier <= 0 || def.FuelPerShot <= 0 ||
+                    def.Fuel.Count != 1 || def.Fuel[0] != turret.FuelDefName ||
+                    !input.Catalog.TryGet(turret.FuelDefName, out fuel) ||
+                    !input.Catalog.IsLegal(fuel, input.Equipment.Kit.Stage))
+                    return new[] { "illegal_def_or_fuel" };
+            }
             List<GridPoint> footprint = Enumerable.Range(0, def.SizeX).SelectMany(x =>
                 Enumerable.Range(0, def.SizeZ).Select(z =>
                     new GridPoint(turret.Origin.X + x, turret.Origin.Z + z))).ToList();
@@ -591,7 +618,10 @@ namespace RealisticBases.Planning
                 layout.Power.Generators * layout.Power.GeneratorWatts + layout.Power.FirmWatts -
                     layout.Power.CriticalWatts - layout.Power.NonCriticalWatts < turret.TotalWatts ||
                 turret.Watts != def.BasePowerConsumption) errors.Add("power_budget");
-            if (turret.LoadedFuelUnits != (int)Math.Ceiling(def.FuelCapacity * def.InitialFuelPercent / def.FuelMultiplier) ||
+            int expectedLoaded = def.TurretSupply == TurretSupplyKind.NoneRequired
+                ? 0
+                : (int)Math.Ceiling(def.FuelCapacity * def.InitialFuelPercent / def.FuelMultiplier);
+            if (turret.LoadedFuelUnits != expectedLoaded ||
                 turret.ReserveFuelUnits != ReserveFuel(input, def) ||
                 turret.ImportValue != ImportValue(input.Catalog, def, fuel,
                     turret.LoadedFuelUnits + turret.ReserveFuelUnits) +
@@ -957,9 +987,8 @@ namespace RealisticBases.Planning
                 layout.ApproachDefense?.Sides.Where(s => s.Id == onlySide).Any(s => s.Positions.Any(p =>
                     Distance(p, post) <= 14 && s.Samples.Count(target =>
                         P4BFireLane.CanEngage(post, target, 8, 44, opaque)) >= 4)) == true);
-            IReadOnlyList<string> order = miniOnly ? new[] { "Turret_MiniTurret" } : heavyOnly
-                ? HeavyOnlyWeaponOrder(crossingHasStaffedSniper) : HeavyWeaponOrder(targets, frames.Select(f => f.Anchor),
-                previous.Select(g => g.DefName), autocannon?.MaximumRange ?? 0, slug?.MaximumRange ?? 0);
+            IReadOnlyList<string> order = ResolveTurretOrder(input, targets, frames, previous, autocannon, slug,
+                miniOnly, heavyOnly, crossingHasStaffedSniper);
             foreach (string name in order)
             {
                 currentBetweenCandidate = false;
@@ -968,19 +997,29 @@ namespace RealisticBases.Planning
                 if (heavyOnly && existingAtCrossing >= (name == "Turret_Autocannon" ? 2 : 1)) continue;
                 if (!input.Catalog.TryGet(name, out CatalogDef def) ||
                     !input.Catalog.IsLegal(def, input.Equipment.Kit.Stage)) continue;
-                if (!def.AutonomousTurret || def.Fuel.Count != 1 || def.FuelCapacity <= 0 ||
-                    def.FuelMultiplier <= 0 || def.FuelPerShot <= 0)
+                if (!def.AutonomousTurret)
                 { Reject("incomplete_turret_facts"); continue; }
-                if (!input.Catalog.TryGet(def.Fuel[0], out CatalogDef fuel) ||
-                    !input.Catalog.IsLegal(fuel, input.Equipment.Kit.Stage))
-                { Reject("fuel_illegal"); continue; }
+                if (def.TurretSupply == TurretSupplyKind.UnknownModded)
+                { Reject("turret_supply_unknown"); continue; }
+                CatalogDef fuel = null;
+                int loadedUnits = 0;
+                int reserveUnits = 0;
+                if (def.TurretSupply != TurretSupplyKind.NoneRequired)
+                {
+                    if (def.Fuel.Count != 1 || def.FuelCapacity <= 0 ||
+                        def.FuelMultiplier <= 0 || def.FuelPerShot <= 0)
+                    { Reject("incomplete_turret_facts"); continue; }
+                    if (!input.Catalog.TryGet(def.Fuel[0], out fuel) ||
+                        !input.Catalog.IsLegal(fuel, input.Equipment.Kit.Stage))
+                    { Reject("fuel_illegal"); continue; }
+                    loadedUnits = (int)Math.Ceiling(def.FuelCapacity * def.InitialFuelPercent / def.FuelMultiplier);
+                    reserveUnits = P5Readiness.ReloadReserve(def.FuelCapacity, def.InitialFuelPercent, def.FuelPerShot,
+                        def.FuelMultiplier, (int)Math.Ceiling(def.FuelCapacity / def.FuelMultiplier));
+                }
                 int availableWatts = AvailableWatts(layout) - spentWatts;
                 int totalWatts = availableWatts;
                 if (availableWatts < def.BasePowerConsumption || totalWatts < def.BasePowerConsumption)
                 { Reject("critical_power_headroom"); continue; }
-                int loadedUnits = (int)Math.Ceiling(def.FuelCapacity * def.InitialFuelPercent / def.FuelMultiplier);
-                int reserveUnits = P5Readiness.ReloadReserve(def.FuelCapacity, def.InitialFuelPercent, def.FuelPerShot,
-                    def.FuelMultiplier, (int)Math.Ceiling(def.FuelCapacity / def.FuelMultiplier));
                 int value = ImportValue(input.Catalog, def, fuel, loadedUnits + reserveUnits);
                 if (value == int.MaxValue) { Reject("construction_cost_unresolved"); continue; }
                 if (baseValue + spentValue + value > input.Requirements.ImportValueLimit)
@@ -1320,7 +1359,7 @@ namespace RealisticBases.Planning
                             serviceRouteFailures.AddRange(supportRouteFailures.Split('|'));
                         if (support == null) { Reject(supportFailure); continue; }
                     }
-                    P4BTurretPlan proposed = new P4BTurretPlan(def, origin, footprint, service, route, fuel.DefName,
+                    P4BTurretPlan proposed = new P4BTurretPlan(def, origin, footprint, service, route, fuel?.DefName ?? string.Empty,
                         loadedUnits, reserveUnits, value + coverValue, support, cover,
                         frame.Gate, facing, frame.Side, betweenNests: frame.BetweenNests,
                         spacingLevel: spacingLevel);
@@ -2211,7 +2250,7 @@ namespace RealisticBases.Planning
 
         private static int ImportValue(TechCatalog catalog, CatalogDef turret, CatalogDef fuel, int fuelUnits)
         {
-            double total = fuelUnits * fuel.MarketValue;
+            double total = fuel == null ? 0 : fuelUnits * fuel.MarketValue;
             foreach (KeyValuePair<string, int> cost in turret.CostList)
             {
                 if (!catalog.TryGet(cost.Key, out CatalogDef item)) return int.MaxValue;

@@ -63,8 +63,7 @@ namespace RealisticBases.Planning
             if (hubColumns == null)
             {
                 if (hubRoom != null) Fail("hub_loop_blocked", hubRoom.Id + " spine=" + Spine.Sections.Count +
-                    " doorTaken=" + hubMiss[0] + " roomUnfit=" + hubMiss[1] + " loopUnfit=" + hubMiss[2] +
-                    (hubEvalRejects.Count > 0 ? " why=" + string.Join(",", hubEvalRejects.OrderByDescending(kv => kv.Value).Take(4).Select(kv => kv.Key + ":" + kv.Value)) : ""));
+                    " doorTaken=" + hubMiss[0] + " roomUnfit=" + hubMiss[1] + " loopUnfit=" + hubMiss[2]);
                 hubRoom = null;
                 int middle = Dot(SpineMiddle(), Spine.Axis);
                 hubColumns = new List<int> { middle };
@@ -131,7 +130,6 @@ namespace RealisticBases.Planning
         // its other three sides that joins the spine twice. Returns the two
         // spine columns its side corridors start from.
         private readonly int[] hubMiss = new int[3];
-        private readonly Dictionary<string, int> hubEvalRejects = new Dictionary<string, int>();
 
         private List<int> PlaceHub(LayoutRoomDemand room)
         {
@@ -153,7 +151,7 @@ namespace RealisticBases.Planning
                         GridPoint door = new GridPoint(street.X + side.X, street.Z + side.Z);
                         if (!grid.CanPlace(door) || occ[grid.Index(door)] != Free) { hubMiss[0]++; continue; }
                         Candidate candidate = Evaluate(room, door, side, (size.Width + 1) / 2, size.Width, size.Height);
-                        if (candidate == null) { hubMiss[1]++; string rj = lastEvalReject ?? "?"; hubEvalRejects[rj] = (hubEvalRejects.TryGetValue(rj, out int rc) ? rc : 0) + 1; continue; }
+                        if (candidate == null) { hubMiss[1]++; continue; }
                         List<Segment> loop = HubLoop(candidate.Bounds, axis, side);
                         if (loop == null) { hubMiss[2]++; continue; }
                         Commit(room, candidate);

@@ -1,5 +1,7 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
+using RealisticBases.Api;
 using RealisticBases.Core;
 using RealisticBases.Planning;
 using RimWorld;
@@ -23,6 +25,11 @@ namespace RealisticBases.Persistence
         public string proceduralFinishDigest;
         // -1 = unassigned, 0 = retain an already-generated legacy four-resident plan.
         public int ordinaryWealthPercent = -1;
+        // Persisted ISettlementSizingProvider result so revisits keep their planned roster and budget.
+        public bool sizingResolved;
+        public int sizingResidents = -1;
+        public int sizingEquipmentBudget = -1;
+        public int sizingDefenseAllowancePercent = -1;
         // P5 operating-reserve remainder recorded at the last map unload.
         public List<string> reserveKeys = new List<string>();
         public List<int> reserveRemaining = new List<int>();
@@ -70,6 +77,10 @@ namespace RealisticBases.Persistence
             Scribe_Values.Look(ref proceduralLayoutDigest, "proceduralLayoutDigest");
             Scribe_Values.Look(ref proceduralFinishDigest, "proceduralFinishDigest");
             Scribe_Values.Look(ref ordinaryWealthPercent, "ordinaryWealthPercent", -1);
+            Scribe_Values.Look(ref sizingResolved, "sizingResolved", false);
+            Scribe_Values.Look(ref sizingResidents, "sizingResidents", -1);
+            Scribe_Values.Look(ref sizingEquipmentBudget, "sizingEquipmentBudget", -1);
+            Scribe_Values.Look(ref sizingDefenseAllowancePercent, "sizingDefenseAllowancePercent", -1);
             Scribe_Collections.Look(ref reserveKeys, "p5ReserveKeys", LookMode.Value);
             Scribe_Collections.Look(ref reserveRemaining, "p5ReserveRemaining", LookMode.Value);
             Scribe_Values.Look(ref reserveLedgerTick, "p5ReserveLedgerTick", -1);
@@ -154,6 +165,8 @@ namespace RealisticBases.Persistence
 
         public P0SettlementState FindExisting(int settlementId) => settlements.FirstOrDefault(s => s.settlementId == settlementId);
 
+        internal IReadOnlyList<P0SettlementState> Settlements => settlements;
+
         public P0SettlementState GetOrCreate(int settlementId, Faction faction)
         {
             P0SettlementState state = FindExisting(settlementId);
@@ -188,6 +201,28 @@ namespace RealisticBases.Persistence
             state.ordinaryWealthPercent = OrdinarySettlementPopulation.ResolveSavedWealth(state.ordinaryWealthPercent,
                 state.generationCount > 0 || !string.IsNullOrEmpty(state.proceduralLayoutDigest), settlementSeed);
             return state.ordinaryWealthPercent;
+        }
+
+        public SettlementSizingOverride GetOrCreateSizing(Settlement settlement, Func<SettlementSizingOverride> resolve)
+        {
+            P0SettlementState state = GetOrCreate(settlement.ID, settlement.Faction);
+            if (!state.sizingResolved)
+            {
+                bool previouslyGenerated = state.generationCount > 0 || !string.IsNullOrEmpty(state.proceduralLayoutDigest);
+                SettlementSizingOverride resolved = previouslyGenerated ? null : resolve?.Invoke();
+                state.sizingResolved = true;
+                state.sizingResidents = resolved?.Residents ?? -1;
+                state.sizingEquipmentBudget = resolved?.EquipmentBudget ?? -1;
+                state.sizingDefenseAllowancePercent = resolved?.DefenseAllowancePercent ?? -1;
+            }
+            if (state.sizingResidents < 0 && state.sizingEquipmentBudget < 0 && state.sizingDefenseAllowancePercent < 0)
+                return null;
+            return new SettlementSizingOverride
+            {
+                Residents = state.sizingResidents >= 0 ? state.sizingResidents : (int?)null,
+                EquipmentBudget = state.sizingEquipmentBudget >= 0 ? state.sizingEquipmentBudget : (int?)null,
+                DefenseAllowancePercent = state.sizingDefenseAllowancePercent >= 0 ? state.sizingDefenseAllowancePercent : (int?)null
+            };
         }
 
         public bool TryGetOrCreateFactionStage(Faction faction, string worldSeed, out SettlementTechStage stage, out string diagnostic)

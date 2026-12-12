@@ -4,3 +4,4 @@ Assemblies/
 *.user
 .DS_Store
 .runtime/
+artifacts/

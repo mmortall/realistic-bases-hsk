@@ -86,9 +86,13 @@ namespace RealisticBases.Integration
                     if (roof == RoofDefOf.RoofRockThick) traits |= TerrainTraits.ThickRoof;
                     if (terrain.IsWater && !bridgeable) traits |= TerrainTraits.Water;
                     if (edifice?.def?.building?.isNaturalRock == true) traits |= TerrainTraits.NaturalRock;
-                    if (terrain.fertility >= 0.7f) traits |= TerrainTraits.Fertile;
-                    if (terrain.affordances.Contains(TerrainAffordanceDefOf.Heavy) || bridgeable)
-                        traits |= TerrainTraits.SupportsHeavy;
+                    // A thing that blocks planting, such as a steam geyser (no edifice, so not Occupied), makes
+                    // fertile soil no field: a crop sown there survives generation, but the first load spawns the
+                    // blocker again and removes it. Wild plants and loose chunks are cleared before sowing.
+                    if (terrain.fertility >= 0.7f && !cell.GetThingList(map).Any(t => t.def.category != ThingCategory.Plant &&
+                        !StoneChunkClearance.IsLooseStoneChunk(t) && t.def.BlocksPlanting(canWipePlants: true)))
+                        traits |= TerrainTraits.Fertile;
+                    if (terrain.affordances.Contains(TerrainAffordanceDefOf.Heavy) || bridgeable) traits |= TerrainTraits.SupportsHeavy;
                     if (cell.OnEdge(map)) traits |= TerrainTraits.MapEdge;
                     if (edifice != null && !clearableRuin) traits |= TerrainTraits.Occupied;
                     if (cell.GetPlant(map) != null) traits |= TerrainTraits.ClearablePlant;

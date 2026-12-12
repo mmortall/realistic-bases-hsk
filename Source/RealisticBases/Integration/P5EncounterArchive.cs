@@ -49,6 +49,24 @@ namespace RealisticBases.Integration
             return residents;
         }
 
+        // The settlement state whose archive lists the pawn, or null.
+        internal static P0SettlementState ArchiveOf(Pawn pawn) => pawn == null ? null :
+            Current.Game?.GetComponent<P0WorldState>()?.Settlements
+                .FirstOrDefault(s => s.residentArchiveTick >= 0 && s.residentArchive.Contains(pawn.thingIDNumber));
+
+        // Native generation reused an archived resident after its hold: it now
+        // belongs to the settlement or group being generated, so its old
+        // settlement no longer expects it back.
+        internal static void RecordMove(Pawn pawn)
+        {
+            P0SettlementState state = ArchiveOf(pawn);
+            if (state == null || pawn.Spawned) return;
+            state.residentArchive.Remove(pawn.thingIDNumber);
+            Find.WorldPawns.ForcefullyKeptPawns.Remove(pawn);
+            P0Log.Message("P5_RESIDENT_MOVED", "settlement=" + state.settlementId + " pawn=" + pawn.thingIDNumber +
+                " archivedTick=" + state.residentArchiveTick + " remaining=" + state.residentArchive.Count);
+        }
+
         // After native teardown passed them to the world.
         internal static void PinResidents(List<Pawn> residents)
         {
@@ -289,5 +307,26 @@ namespace RealisticBases.Integration
                 " generated=0 replaced=0");
             return survivors;
         }
+    }
+
+    // Vanilla pawn generation may redress a free world pawn of the faction
+    // instead of making a new one. A resident a settlement holds in its archive
+    // is not free: see P5ResidentHold.
+    [HarmonyPatch(typeof(PawnGenerator), "IsValidCandidateToRedress")]
+    internal static class P5HeldResidentRedressPatch
+    {
+        private static void Postfix(Pawn pawn, ref bool __result)
+        {
+            if (!__result) return;
+            P0SettlementState state = P5EncounterArchive.ArchiveOf(pawn);
+            if (state != null && P5ResidentHold.Held(state.residentArchiveTick, GenTicks.TicksGame, state.residentArchive.Count))
+                __result = false;
+        }
+    }
+
+    [HarmonyPatch(typeof(PawnGenerator), nameof(PawnGenerator.GeneratePawn), typeof(PawnGenerationRequest))]
+    internal static class P5MovedResidentPatch
+    {
+        private static void Postfix(Pawn __result) => P5EncounterArchive.RecordMove(__result);
     }
 }

@@ -3,6 +3,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using RealisticBases.Api;
 using RealisticBases.Planning;
 using RimWorld;
 using Verse;
@@ -45,22 +46,47 @@ namespace RealisticBases.Integration
             }
 
             HashSet<string> referencedItems = new HashSet<string>(StringComparer.Ordinal);
+            HashSet<string> providerAmmoItems = new HashSet<string>(StringComparer.Ordinal);
+            Dictionary<string, TurretAmmoFacts> turretAmmoByDef = new Dictionary<string, TurretAmmoFacts>(StringComparer.Ordinal);
+            Dictionary<string, WeaponAmmoFacts> weaponAmmoByDef = new Dictionary<string, WeaponAmmoFacts>(StringComparer.Ordinal);
             foreach (ThingDef thing in things)
             {
-                if (Member(thing, "category")?.ToString() != "Building" || Member(thing, "designationCategory") == null) continue;
-                foreach (KeyValuePair<string, int> cost in Costs(Member(thing, "costList"))) referencedItems.Add(cost.Key);
-                foreach (object comp in Elements(Member(thing, "comps")))
-                    if (comp is CompProperties_Refuelable || comp.GetType().Name == "CompFueled_Properties")
-                        foreach (string f in Names(Member(Member(comp, "fuelFilter"), "thingDefs"))) referencedItems.Add(f);
-                string ceTurretAmmo = FirstCeAmmoDefName(Member(Member(thing, "building"), "turretGunDef"), out _);
-                if (!string.IsNullOrEmpty(ceTurretAmmo)) referencedItems.Add(ceTurretAmmo);
+                if (Member(thing, "category")?.ToString() == "Building" && Member(thing, "designationCategory") != null)
+                {
+                    foreach (KeyValuePair<string, int> cost in Costs(Member(thing, "costList"))) referencedItems.Add(cost.Key);
+                    foreach (object comp in Elements(Member(thing, "comps")))
+                        if (comp is CompProperties_Refuelable || comp.GetType().Name == "CompFueled_Properties")
+                            foreach (string f in Names(Member(Member(comp, "fuelFilter"), "thingDefs"))) referencedItems.Add(f);
+                    string ceTurretAmmo = FirstCeAmmoDefName(Member(Member(thing, "building"), "turretGunDef"), out _);
+                    if (!string.IsNullOrEmpty(ceTurretAmmo)) referencedItems.Add(ceTurretAmmo);
+                    if (thing.building?.IsTurret == true)
+                    {
+                        TurretAmmoFacts facts = RealisticBasesApi.ResolveTurretAmmo(thing, thing.building.turretGunDef, thing.techLevel);
+                        if (facts != null)
+                        {
+                            turretAmmoByDef[thing.defName] = facts;
+                            if (facts.AmmoDef != null) providerAmmoItems.Add(facts.AmmoDef.defName);
+                            foreach (ThingDef shell in facts.MortarShells)
+                                if (shell != null) providerAmmoItems.Add(shell.defName);
+                        }
+                    }
+                }
+                else if (thing.IsWeapon)
+                {
+                    WeaponAmmoFacts wFacts = RealisticBasesApi.ResolveWeaponAmmo(thing, thing.techLevel);
+                    if (wFacts?.AmmoDef != null)
+                    {
+                        weaponAmmoByDef[thing.defName] = wFacts;
+                        providerAmmoItems.Add(wFacts.AmmoDef.defName);
+                    }
+                }
             }
 
             List<CatalogDef> defs = new List<CatalogDef>();
             foreach (ThingDef thing in things)
             {
                 CatalogCategory category;
-                if (!Select(thing, referencedItems, out category)) continue;
+                if (!Select(thing, referencedItems, providerAmmoItems, out category)) continue;
                 object recipeMaker = Member(thing, "recipeMaker");
                 AddAll(producers, thing.defName, Names(Member(recipeMaker, "recipeUsers")));
                 IEnumerable<string> stuffProvides = Names(Member(Member(thing, "stuffProps"), "categories"));
@@ -79,7 +105,7 @@ namespace RealisticBases.Integration
                 object glower = Elements(comps).FirstOrDefault(c => c is CompProperties_Glower);
                 object glowColor = Member(glower, "glowColor");
                 object power = Elements(comps).FirstOrDefault(c => c is CompProperties_Power);
-                object fuel = Elements(comps).FirstOrDefault(c => c is CompProperties_Refuelable || c.GetType().Name == "CompFueled_Properties");
+                object fuel = Elements(comps).FirstOrDefault(c => c is CompProperties_Refuelable);
                 object explosive = Elements(comps).FirstOrDefault(c => c is CompProperties_Explosive);
                 object affected = Elements(comps).FirstOrDefault(c => c is CompProperties_AffectedByFacilities);
                 object facility = Elements(comps).FirstOrDefault(c => c is CompProperties_Facility);
@@ -90,25 +116,57 @@ namespace RealisticBases.Integration
                 object turretVerb = Elements(Member(turretGun, "verbs")).FirstOrDefault();
                 object weaponVerb = Elements(Member(thing, "verbs")).FirstOrDefault();
                 object combatVerb = turretVerb ?? weaponVerb;
+                HashSet<string> madeAt;
+                producers.TryGetValue(thing.defName, out madeAt);
+
+                // Resolve turret supply facts: ammo provider wins over CompProperties_Refuelable;
+                // turrets without either are planned without supplies when all comps are vanilla,
+                // or marked UnknownModded (rejected as turret_supply_unknown) when modded comps exist.
                 IEnumerable<string> fuelDefs = Names(Member(Member(fuel, "fuelFilter"), "thingDefs"));
                 double fuelCapacity = Number(Member(fuel, "fuelCapacity"));
                 double fuelMultiplier = Number(Member(fuel, "FuelMultiplierCurrentDifficulty"));
                 double initialFuelPercent = Number(Member(fuel, "initialFuelPercent"));
                 double fuelPerShot = Number(Member(turretVerb, "consumeFuelPerShot"));
-                if (fuel == null && turretGun != null)
+                TurretSupplyKind turretSupply = TurretSupplyKind.Refuelable;
+                IEnumerable<string> mortarShells = null;
+                if (thing.building?.IsTurret == true)
                 {
-                    string ceAmmo = FirstCeAmmoDefName(turretGun, out double ceMag);
-                    if (!string.IsNullOrEmpty(ceAmmo))
+                    if (turretAmmoByDef.TryGetValue(thing.defName, out TurretAmmoFacts ammoFacts))
                     {
+                        turretSupply = TurretSupplyKind.ProviderSupplied;
+                        if (ammoFacts.AmmoDef != null)
+                            fuelDefs = new[] { ammoFacts.AmmoDef.defName };
+                        fuelCapacity = ammoFacts.MagazineSize;
+                        fuelMultiplier = 1;
+                        initialFuelPercent = ammoFacts.InitialLoadFraction;
+                        fuelPerShot = ammoFacts.RoundsPerShot;
+                        if (ammoFacts.MortarShells.Count > 0)
+                            mortarShells = ammoFacts.MortarShells.Select(s => s.defName);
+                    }
+                    else if (fuel != null)
+                    {
+                        turretSupply = TurretSupplyKind.Refuelable;
+                    }
+                    else if (FirstCeAmmoDefName(turretGun, out double ceMag) is string ceAmmo && !string.IsNullOrEmpty(ceAmmo))
+                    {
+                        // HSK: Combat Extended turrets carry CompAmmoUser on the gun instead of CompRefuelable.
+                        // Plan them like a refuelable turret whose fuel is the first CE ammo of the gun.
+                        turretSupply = TurretSupplyKind.Refuelable;
                         fuelDefs = new[] { ceAmmo };
                         fuelCapacity = ceMag > 0 ? ceMag : 20;
                         fuelMultiplier = 1.0;
                         initialFuelPercent = 1.0;
                         fuelPerShot = 1.0;
                     }
+                    else
+                    {
+                        turretSupply = AllVanillaComps(thing, turretGun as ThingDef)
+                            ? TurretSupplyKind.NoneRequired
+                            : TurretSupplyKind.UnknownModded;
+                    }
                 }
-                HashSet<string> madeAt;
-                producers.TryGetValue(thing.defName, out madeAt);
+                weaponAmmoByDef.TryGetValue(thing.defName, out WeaponAmmoFacts weaponAmmo);
+
                 defs.Add(new CatalogDef(thing.defName, category, Tier(Member(thing, "techLevel")), research,
                     Int(Member(size, "x"), 1), Int(Member(size, "z"), 1), Names(Member(thing, "stuffCategories")),
                     Int(Member(thing, "costStuffCount")), Costs(Member(thing, "costList")), stuffProvides,
@@ -122,7 +180,8 @@ namespace RealisticBases.Integration
                     Name(Member(thing, "designationCategory")), Bool(Member(building, "isTrap")),
                     madeAt, raw, Math.Max(1, Int(Member(thing, "stackLimit"), 1)), work,
                     Name(turretGun), Number(Member(combatVerb, "minRange")), Number(Member(combatVerb, "range")),
-                    fuelCapacity, fuelMultiplier, initialFuelPercent, fuelPerShot,
+                    fuelCapacity, fuelMultiplier,
+                    initialFuelPercent, fuelPerShot,
                     Bool(Member(fuel, "factorByDifficulty")), Number(Member(explosive, "explosiveRadius")),
                     Number(Member(building, "combatPower")), Names(Member(affected, "linkableFacilities")),
                     Number(Member(facility, "maxDistance")), Bool(Member(building, "isSittable")),
@@ -139,24 +198,29 @@ namespace RealisticBases.Integration
                     glowStrength: Math.Max(Int(Member(glowColor, "r")), Math.Max(Int(Member(glowColor, "g")), Int(Member(glowColor, "b")))),
                     blocksLight: Bool(Member(thing, "blockLight")),
                     blocksRoom: thing.passability == Traversability.Impassable && thing.Fillage == FillCategory.Full &&
-                        !thing.IsDoor && !thing.IsFence));
+                        !thing.IsDoor && !thing.IsFence,
+                    turretSupply: turretSupply,
+                    mortarShells: mortarShells,
+                    weaponAmmoDefName: weaponAmmo?.AmmoDef?.defName,
+                    weaponAmmoRounds: weaponAmmo?.Rounds ?? 0));
             }
             List<CatalogResearch> projects = DefDatabase<ResearchProjectDef>.AllDefsListForReading
                 .Select(project => new CatalogResearch(project.defName, Tier(Member(project, "techLevel")),
                     Names(Member(project, "prerequisites")).Concat(Names(Member(project, "hiddenPrerequisites")))))
                 .ToList();
-            TechStageModel.UseDerivedResearch(projects);
             return new TechCatalog("runtime:" + VersionControl.CurrentVersionStringWithRev, defs, projects);
         }
 
-        private static bool Select(ThingDef thing, ISet<string> referencedItems, out CatalogCategory category)
+        private static bool Select(ThingDef thing, ISet<string> referencedItems, ISet<string> providerAmmoItems, out CatalogCategory category)
         {
             category = CatalogCategory.Item;
             string kind = Member(thing, "category")?.ToString();
             if (kind == "Building" && Member(thing, "designationCategory") != null) { category = CatalogCategory.Building; return true; }
             if (kind != "Item") return false;
             if (Member(thing, "apparel") != null) { category = CatalogCategory.Apparel; return true; }
-            if (Member(thing, "stuffProps") != null || Stock.Contains(thing.defName) || referencedItems.Contains(thing.defName) ||
+            if (Member(thing, "stuffProps") != null || Stock.Contains(thing.defName) ||
+                providerAmmoItems.Contains(thing.defName) ||
+                (referencedItems.Contains(thing.defName) && thing.modContentPack?.IsOfficialMod != true) ||
                 thing.defName.StartsWith("Shell_", StringComparison.Ordinal) ||
                 Names(Member(thing, "thingCategories")).Contains("StoneChunks")) return true;
             if (Names(Member(thing, "weaponTags")).Any() || Names(Member(thing, "thingCategories")).Any(c => c.StartsWith("Weapons", StringComparison.Ordinal)))
@@ -216,6 +280,35 @@ namespace RealisticBases.Integration
         private static TechTier Tier(object value) => Enum.TryParse(value?.ToString() ?? string.Empty, out TechTier tier) ? tier : TechTier.Undefined;
         private static CatalogPassability Passability(object value) => Enum.TryParse(value?.ToString() ?? string.Empty, out CatalogPassability passability)
             ? passability : CatalogPassability.Standable;
+        private static bool AllVanillaComps(ThingDef turret, ThingDef gun) =>
+            CompsAreVanilla(turret) && CompsAreVanilla(gun);
+
+        private static bool CompsAreVanilla(ThingDef def)
+        {
+            if (def == null) return true;
+            if (def.thingClass != null && !IsVanillaType(def.thingClass)) return false;
+            if (def.Verbs != null)
+            {
+                for (int i = 0; i < def.Verbs.Count; i++)
+                {
+                    VerbProperties vp = def.Verbs[i];
+                    if (vp?.verbClass != null && !IsVanillaType(vp.verbClass)) return false;
+                }
+            }
+            if (def.comps == null) return true;
+            for (int i = 0; i < def.comps.Count; i++)
+            {
+                CompProperties cp = def.comps[i];
+                if (cp == null) continue;
+                if (!IsVanillaType(cp.GetType())) return false;
+                if (cp.compClass != null && !IsVanillaType(cp.compClass)) return false;
+            }
+            return true;
+        }
+
+        private static bool IsVanillaType(Type type) =>
+            type != null && type.Assembly == typeof(ThingDef).Assembly;
+
         private static int Int(object value, int fallback = 0) => value == null ? fallback : Convert.ToInt32(value);
         private static double Number(object value) => value == null ? 0 : Convert.ToDouble(value);
         private static bool Bool(object value) => value != null && Convert.ToBoolean(value);

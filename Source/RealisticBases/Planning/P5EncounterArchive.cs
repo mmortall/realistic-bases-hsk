@@ -55,6 +55,21 @@ namespace RealisticBases.Planning
         }
     }
 
+    // Residents a settlement archived stay its own for a quadrum: vanilla pawn
+    // generation reuses free world pawns of a faction, and without a hold the
+    // next settlement of the faction took them at once, so a reopened
+    // settlement missed residents and one pawn could sit in two archives. After
+    // the hold a resident may move to another of the faction's settlements; the
+    // last one an archive lists always stays, so a reopened settlement is never
+    // empty.
+    public static class P5ResidentHold
+    {
+        public const int Ticks = 15 * 60000;
+
+        public static bool Held(int archivedTick, int now, int archivedCount) =>
+            archivedTick >= 0 && (now - archivedTick < Ticks || archivedCount <= 1);
+    }
+
     // A revisit plans storage for at least the demand of its last accepted
     // layout: goods bought or consumed since then must not reshape the base,
     // or its archived buildings could not be matched again.

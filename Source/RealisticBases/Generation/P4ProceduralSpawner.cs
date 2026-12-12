@@ -118,12 +118,13 @@ namespace RealisticBases.Generation
                             P1MapPlanner.IsBridgeableTerrain(ToCell(fp).GetTerrain(map), ToCell(fp), map)))
                         throw new InvalidOperationException("Turret terrain rejected at " + origin);
                 }
+                ThingDef mortarDef = layout.Courts.Count > 0 ? Require(input.Equipment.Kit.MortarDef) : ThingDefOf.Turret_Mortar;
                 foreach (LayoutFixture court in layout.Courts)
                 {
                     Rot4 rotation = Rotation(court.Rotation);
-                    GridPoint origin = FindOrigin(ThingDefOf.Turret_Mortar, rotation, court.Cells);
+                    GridPoint origin = FindOrigin(mortarDef, rotation, court.Cells);
                     mortarOrigins[court] = origin;
-                    IntVec3 interaction = ThingUtility.InteractionCellWhenAt(ThingDefOf.Turret_Mortar,
+                    IntVec3 interaction = ThingUtility.InteractionCellWhenAt(mortarDef,
                         ToCell(origin), rotation, map);
                     if (interaction != ToCell(court.Access.Single()))
                         throw new InvalidOperationException("Mortar operating cell differs from rotated plan");
@@ -214,6 +215,7 @@ namespace RealisticBases.Generation
                     : layout.Court != null ? P3EncounterProfiles.ForArtillery(layout.Courts.Count) :
                     input.Requirements.Capabilities.HasFlag(SettlementCapability.Electricity)
                         ? P3EncounterProfiles.IndustrialNoMortar : P3EncounterProfiles.Tribal;
+                input.Catalog.TryGet(input.Equipment.Kit.MortarDef, out CatalogDef mortarCatalogDef);
                 encounter = GeometryEncounterPlanner.Plan(new GeometryEncounterInput(layout.Digest, profile,
                     layout.Enclosure, walls.Concat(natural), layout.Gates.Select(g =>
                         new KeyValuePair<GridPoint, GridPoint>(g.Cell, g.Inside))
@@ -222,7 +224,8 @@ namespace RealisticBases.Generation
                     LayoutStockCells.ForRooms(layout.Rooms, layout.Court == null ? LayoutRoomKind.Storage : LayoutRoomKind.MortarMagazine),
                     layout.Court == null ? (GridPoint?)null : mortarOrigins[layout.Court], layout.Court?.Access.FirstOrDefault(),
                     layout.Courts.Select((c, i) => new ArtilleryPosition(P4EArtillery.PostId(i), mortarOrigins[c],
-                        c.Access.Single(), layout.MagazineFor(c).Interior.Points().Single()))));
+                        c.Access.Single(), layout.MagazineFor(c).Interior.Points().Single())),
+                    mortarCatalogDef?.MortarShells));
                 if (fieldWall != null || quest != null)
                 {
                     HashSet<GridPoint> postOpaque = P4BApproachDefensePlanner.Opaque(layout, input.Terrain);
@@ -430,15 +433,10 @@ namespace RealisticBases.Generation
                         turret.OccupiedRect().Area != plan.Footprint.Count)
                         throw new InvalidOperationException("Turret footprint differs from plan: " + plan.DefName);
                 }
-                string providerMortarName = RealisticBasesApi.ResolveMortarDefName(settlement as Settlement, input.Equipment.Kit.Stage.Level, input.Catalog);
-                ThingDef providerMortarDef = string.IsNullOrEmpty(providerMortarName) ? null : DefDatabase<ThingDef>.GetNamedSilentFail(providerMortarName);
+                ThingDef spawnedMortarDef = layout.Courts.Count > 0 ? Require(input.Equipment.Kit.MortarDef) : ThingDefOf.Turret_Mortar;
                 foreach (LayoutFixture court in layout.Courts)
-                {
-                    ThingDef mortarDef = providerMortarDef != null && providerMortarDef.size.x * providerMortarDef.size.z == ThingDefOf.Turret_Mortar.size.x * ThingDefOf.Turret_Mortar.size.z
-                        ? providerMortarDef : ThingDefOf.Turret_Mortar;
-                    mortars.Add(Spawn(tx, mortarDef, mortarDef.MadeFromStuff ? ThingDefOf.Steel : null, mortarOrigins[court],
+                    mortars.Add(Spawn(tx, spawnedMortarDef, spawnedMortarDef.MadeFromStuff ? ThingDefOf.Steel : null, mortarOrigins[court],
                         map, settlement.Faction, Rotation(court.Rotation)));
-                }
 
                 ThingDef crop = DefDatabase<ThingDef>.GetNamedSilentFail(run.ProfileId == "tribal-temperate-v1" ? "Plant_Rice" : "Plant_Rice") ?? Require("Plant_Rice");
                 var hydroponicCrops = layout.Rooms.Where(r => r.Kind == LayoutRoomKind.Hydroponics)
@@ -575,7 +573,7 @@ namespace RealisticBases.Generation
                     P4EFacilityDebugActions.FailNextMagazineStocks = false;
                     throw new InvalidOperationException("forced P4E failure after finite magazine stocks");
                 }
-                foreach (IGrouping<string, P4BTurretPlan> group in turretPlans.GroupBy(t => t.FuelDefName))
+                foreach (IGrouping<string, P4BTurretPlan> group in turretPlans.Where(t => !string.IsNullOrEmpty(t.FuelDefName)).GroupBy(t => t.FuelDefName))
                 {
                     int reload = Planned(group.Key, null, group.Sum(t => t.ReserveFuelUnits));
                     if (reload > 0) combatStocks.AddRange(SpawnStacks(tx, Require(group.Key), reload, storageCells, map));
@@ -636,22 +634,47 @@ namespace RealisticBases.Generation
                 foreach (P4BTurretPlan plan in turretPlans)
                 {
                     Thing turret = turrets[plan];
-                    CompRefuelable magazine = turret.TryGetComp<CompRefuelable>();
+                    input.Catalog.TryGet(plan.DefName, out CatalogDef turretCatalogDef);
+                    TurretSupplyKind supplyKind = turretCatalogDef?.TurretSupply ?? TurretSupplyKind.Refuelable;
                     CompPowerTrader power = turret.TryGetComp<CompPowerTrader>();
-                    bool refuelOk = magazine != null
-                        ? Math.Abs(magazine.Fuel - magazine.Props.fuelCapacity * magazine.Props.initialFuelPercent) <= 0.01f
-                        : HasAmmoUserComp(turret);
-                    if (!refuelOk || power?.PowerNet == null ||
-                        !map.reachability.CanReach(ToCell(plan.AccessGate ?? fieldWall.OuterGate), ToCell(plan.ServiceCell),
-                            PathEndMode.OnCell, TraverseParms.For(TraverseMode.PassDoors)) ||
-                        plan.CoverCells.Any(c => !ToCell(c).GetThingList(map)
-                            .Any(t => t.def.defName == P4BCoverNest.CoverDefName(input))))
-                        throw new InvalidOperationException("Turret fuel, net or service realization differs from plan");
-                    P2Log.Message("PROCEDURAL_TURRET_AUDIT", "map=" + map.uniqueID +
-                        " def=" + turret.def.defName + " powerNet=" + power.PowerNet.GetHashCode() +
-                        " fuel=" + (magazine != null ? magazine.Fuel + "/" + magazine.Props.fuelCapacity : "ce-ammo") +
-                        " reserve=" + plan.FuelDefName + ":" + plan.ReserveFuelUnits +
-                        " cover=" + plan.CoverCells.Count + " serviceReachable=true");
+                    bool serviceReachable = map.reachability.CanReach(ToCell(plan.AccessGate ?? fieldWall.OuterGate), ToCell(plan.ServiceCell),
+                        PathEndMode.OnCell, TraverseParms.For(TraverseMode.PassDoors));
+                    bool coverOk = !plan.CoverCells.Any(c => !ToCell(c).GetThingList(map)
+                        .Any(t => t.def.defName == P4BCoverNest.CoverDefName(input)));
+
+                    if (supplyKind == TurretSupplyKind.ProviderSupplied)
+                    {
+                        bool loaded = plan.LoadedFuelUnits <= 0 ||
+                            RealisticBasesApi.TryLoadTurret(turret, Require(plan.FuelDefName), plan.LoadedFuelUnits);
+                        if (!loaded || power?.PowerNet == null || !serviceReachable || !coverOk)
+                            throw new InvalidOperationException("Provider-supplied turret load, net or service realization differs from plan");
+                        P2Log.Message("PROCEDURAL_TURRET_AUDIT", "map=" + map.uniqueID +
+                            " def=" + turret.def.defName + " powerNet=" + power.PowerNet.GetHashCode() +
+                            " providerLoaded=" + plan.FuelDefName + ":" + plan.LoadedFuelUnits +
+                            " reserve=" + plan.FuelDefName + ":" + plan.ReserveFuelUnits +
+                            " cover=" + plan.CoverCells.Count + " serviceReachable=true");
+                    }
+                    else if (supplyKind == TurretSupplyKind.NoneRequired)
+                    {
+                        if (power?.PowerNet == null || !serviceReachable || !coverOk)
+                            throw new InvalidOperationException("Supply-free turret net or service realization differs from plan");
+                        P2Log.Message("PROCEDURAL_TURRET_AUDIT", "map=" + map.uniqueID +
+                            " def=" + turret.def.defName + " powerNet=" + power.PowerNet.GetHashCode() +
+                            " supply=none cover=" + plan.CoverCells.Count + " serviceReachable=true");
+                    }
+                    else
+                    {
+                        CompRefuelable magazine = turret.TryGetComp<CompRefuelable>();
+                        if (magazine == null || power?.PowerNet == null ||
+                            Math.Abs(magazine.Fuel - magazine.Props.fuelCapacity * magazine.Props.initialFuelPercent) > 0.01f ||
+                            !serviceReachable || !coverOk)
+                            throw new InvalidOperationException("Turret fuel, net or service realization differs from plan");
+                        P2Log.Message("PROCEDURAL_TURRET_AUDIT", "map=" + map.uniqueID +
+                            " def=" + turret.def.defName + " powerNet=" + power.PowerNet.GetHashCode() +
+                            " fuel=" + magazine.Fuel + "/" + magazine.Props.fuelCapacity +
+                            " reserve=" + plan.FuelDefName + ":" + plan.ReserveFuelUnits +
+                            " cover=" + plan.CoverCells.Count + " serviceReachable=true");
+                    }
                 }
                 // Rebuilding a PowerNet resets its CompPowerTrader instances to
                 // off. The planner reserved production and the outage battery
@@ -705,28 +728,25 @@ namespace RealisticBases.Generation
                 else for (int i = 0; i < input.Requirements.Residents; i++)
                 {
                     Pawn pawn = GenerateResidentSafe(kind, settlement.Faction, map.Tile);
-                    Equip(pawn, loadout.Residents[i]);
-                    tx.Own(GenSpawn.Spawn(pawn, ToCell(homes[i]), map));
-                    RealisticBasesApi.SupplyPawn(pawn, map, settlement as Settlement);
+                    IntVec3 homeCell = ToCell(homes[i]);
+                    tx.Own(GenSpawn.Spawn(pawn, homeCell, map));
+                    Equip(pawn, loadout.Residents[i], map, homeCell, t => tx.Own(t));
+                    RealisticBasesHSK.RealisticBasesHSKBootstrap.AmmoProvider.TrySupplyPawn(pawn, map, settlement as Settlement);
                     defenders.Add(pawn);
                 }
                 double nutritionPerDay = defenders.Sum(p => (p.needs?.food?.FoodFallPerTickAssumingCategory(HungerCategory.Fed) ?? 0) * 60000);
                 if (quest == null)
                 {
-                    double unitNutrition = startupFood.GetStatValueAbstract(StatDefOf.Nutrition);
-                    int plannedFood = layout.FoodSupply?.TotalFoodUnits ?? P5Readiness.FoodUnits(defenders.Count,
+                    if (layout.FoodSupply != null && layout.FoodSupply.TotalFoodUnits *
+                        startupFood.GetStatValueAbstract(StatDefOf.Nutrition) + 0.00001 < nutritionPerDay * layout.FoodSupply.Days)
+                        throw new InvalidOperationException("Actual resident food demand exceeds the funded first-harvest inventory");
+                    startupFoodUnits = Planned(startupFood.defName, null, layout.FoodSupply?.TotalFoodUnits ?? P5Readiness.FoodUnits(defenders.Count,
                         Math.Max(P5Readiness.DefaultDailyNutrition, nutritionPerDay / defenders.Count),
-                        unitNutrition, startupFoodUnits);
-                    if (layout.FoodSupply != null && unitNutrition > 0)
-                    {
-                        int actualNeeded = (int)Math.Ceiling(nutritionPerDay * layout.FoodSupply.Days / unitNutrition);
-                        if (actualNeeded > plannedFood) plannedFood = actualNeeded;
-                    }
-                    startupFoodUnits = Planned(startupFood.defName, null, plannedFood);
+                        startupFood.GetStatValueAbstract(StatDefOf.Nutrition), startupFoodUnits));
                 }
                 List<IntVec3> ammoStorage = storageCells.Select(ToCell).ToList();
                 foreach (Thing turret in turrets.Values.Concat(mortars))
-                    RealisticBasesApi.SupplyTurret(turret, map, settlement as Settlement, ammoStorage, tx.Own);
+                    RealisticBasesHSK.RealisticBasesHSKBootstrap.AmmoProvider.TrySupplyTurret(turret, map, settlement as Settlement, ammoStorage, tx.Own);
                 if (startupFoodUnits > 0) SpawnStacks(tx, startupFood, startupFoodUnits, foodCells, map);
                 if (layout.FoodSupply != null)
                     P2Log.Message("PROCEDURAL_FOOD_SUPPLY_AUDIT", "map=" + map.uniqueID + " naturalCrops=" + fields.Count +
@@ -1261,7 +1281,7 @@ namespace RealisticBases.Generation
             }
         }
 
-        private static void Equip(Pawn pawn, ResidentLoadout loadout)
+        private static void Equip(Pawn pawn, ResidentLoadout loadout, Map map, IntVec3 home, Action<Thing> trackSpawned)
         {
             if (loadout.Weapon != null)
             {
@@ -1282,6 +1302,28 @@ namespace RealisticBases.Generation
                 ApplyQuality(apparel, item.Quality);
                 if (apparel.PawnCanWear(pawn, true)) pawn.apparel.Wear(apparel, false);
                 else apparel.Destroy();
+            }
+            if (loadout.Ammo != null && loadout.Ammo.Count > 0)
+            {
+                ThingDef ammoDef = Require(loadout.Ammo.DefName);
+                int remaining = loadout.Ammo.Count;
+                while (remaining > 0)
+                {
+                    int stackCount = Math.Min(remaining, Math.Max(1, ammoDef.stackLimit));
+                    Thing ammo = ThingMaker.MakeThing(ammoDef, ammoDef.MadeFromStuff ? GenStuff.DefaultStuffFor(ammoDef) : null);
+                    ammo.stackCount = stackCount;
+                    bool stored = pawn.inventory?.innerContainer != null && pawn.inventory.innerContainer.TryAdd(ammo, true);
+                    if (!stored)
+                    {
+                        if (!GenPlace.TryPlaceThing(ammo, home, map, ThingPlaceMode.Near, out Thing placed))
+                        {
+                            ammo.Destroy(DestroyMode.Vanish);
+                            throw new InvalidOperationException("Failed to place planned weapon ammo " + ammoDef.defName + " at " + home);
+                        }
+                        if (ReferenceEquals(placed, ammo)) trackSpawned?.Invoke(placed);
+                    }
+                    remaining -= stackCount;
+                }
             }
         }
 

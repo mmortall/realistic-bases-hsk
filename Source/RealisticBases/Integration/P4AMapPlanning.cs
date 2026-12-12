@@ -42,6 +42,7 @@ namespace RealisticBases.Integration
     {
         private static TechCatalog cachedCatalog;
         private static float cachedMaintenanceFactor = float.NaN;
+        private static int cachedAmmoGeneration = -1;
         // Developer-action override for one disposable generation only. The
         // faction's persisted stage remains unchanged for ordinary maps.
         public static SettlementTechStageLevel? DebugStageNext;
@@ -73,25 +74,43 @@ namespace RealisticBases.Integration
             LayoutLocalResources resources = CaptureResources(map);
             LayoutClimate climate = CaptureClimate(map, profile.CropDef);
             int wealthPercent = worldState.GetOrCreateOrdinaryWealthPercent(settlement, seed);
+            bool debugWealthOverride = false;
             if (DebugWealthNext.HasValue)
             {
                 if (!RealisticBases.Diagnostics.P4DQuestDebugActions.Disposable)
                     throw new InvalidOperationException("P4E wealth override requires disposable profile");
                 wealthPercent = DebugWealthNext.Value;
                 DebugWealthNext = null;
+                debugWealthOverride = true;
                 worldState.GetOrCreate(settlement.ID, settlement.Faction).ordinaryWealthPercent = wealthPercent;
                 stageMode += "/debug-funded-wealth";
             }
+            float maintenanceFactor = Find.Storyteller?.difficulty?.maintenanceCostFactor ?? 1f;
+            int ammoGen = RealisticBasesApi.AmmoProviderGeneration;
+            if (cachedCatalog == null || cachedMaintenanceFactor != maintenanceFactor || cachedAmmoGeneration != ammoGen)
+            {
+                cachedCatalog = P4ARuntimeCatalog.Capture();
+                cachedMaintenanceFactor = maintenanceFactor;
+                cachedAmmoGeneration = ammoGen;
+            }
+            TechCatalog catalog = cachedCatalog;
+            stage = TechStageModel.ApplyResearchProviders(stage, catalog.Research, seed);
+            double dailyNutrition = RealisticBasesApi.ResolveDailyNutrition(stage.Level, profile.DailyNutritionPerResident, seed);
+
             OrdinarySettlementBudget populationBudget = wealthPercent == 0 ? null :
                 OrdinarySettlementPopulation.Create(profile, stage, climate, wealthPercent);
-            if (populationBudget != null)
+            if (populationBudget != null && !debugWealthOverride)
             {
-                float threatPoints = StorytellerUtility.DefaultThreatPointsNow(Find.AnyPlayerHomeMap ?? map);
-                var sizingCtx = new SettlementSizingContext(settlement, stage.Level, populationBudget.Residents,
-                    populationBudget.EquipmentValue, populationBudget.DefenseAllowancePercent, threatPoints);
-                if (RealisticBasesApi.TryApplySizing(sizingCtx, out SettlementSizingOverride sizingOverride))
-                    populationBudget = populationBudget.WithOverride(sizingOverride.Residents,
-                        sizingOverride.EquipmentBudget, sizingOverride.DefenseAllowancePercent);
+                SettlementSizingOverride sizing = worldState.GetOrCreateSizing(settlement, () =>
+                {
+                    float threatPoints = Find.AnyPlayerHomeMap != null ? StorytellerUtility.DefaultThreatPointsNow(Find.AnyPlayerHomeMap) : 0f;
+                    SettlementSizingContext sizingCtx = new SettlementSizingContext(settlement, settlement.Faction.def.techLevel,
+                        populationBudget.Residents, populationBudget.EquipmentValue, populationBudget.DefenseAllowancePercent,
+                        threatPoints, seed);
+                    return RealisticBasesApi.ResolveSizing(sizingCtx);
+                });
+                if (sizing != null)
+                    populationBudget = populationBudget.WithSizingOverride(sizing.Residents, sizing.EquipmentBudget, sizing.DefenseAllowancePercent);
             }
             P5StockSnapshot saleStock = populationBudget == null ? null : P5PhysicalSaleStock.AcquireForGeneration(settlement);
             var retained = populationBudget == null ? new List<Thing>() :
@@ -100,6 +119,7 @@ namespace RealisticBases.Integration
                 .Sum(t => checked((int)(((long)t.stackCount + t.def.stackLimit - 1) / t.def.stackLimit)));
             int retainedPerishable = retained.Where(t => t.TryGetComp<CompRottable>() != null)
                 .Sum(t => checked((int)(((long)t.stackCount + t.def.stackLimit - 1) / t.def.stackLimit)));
+
             // P5.4: keep the revisited layout unless its storage demand grew.
             P0SettlementState planned = populationBudget == null ? null : worldState.FindExisting(settlement.ID);
             LayoutRequirements requirements = LayoutRequirements.FromProfile(profile, climate, stage: stage,
@@ -110,18 +130,12 @@ namespace RealisticBases.Integration
                 salePerishableStacks: P5RevisitDemand.Stacks(saleStock?.StorageCells(P5StorageKind.Perishable) ?? 0,
                     planned?.plannedSalePerishableStacks ?? -1),
                 retainedStorageStacks: P5RevisitDemand.Stacks(retainedOrdinary, planned?.plannedRetainedStacks ?? -1),
-                retainedPerishableStacks: P5RevisitDemand.Stacks(retainedPerishable, planned?.plannedRetainedPerishableStacks ?? -1));
+                retainedPerishableStacks: P5RevisitDemand.Stacks(retainedPerishable, planned?.plannedRetainedPerishableStacks ?? -1),
+                dailyNutritionPerResident: dailyNutrition);
             DebugMortarBiasNext = null;
             int targetLayers = requestedWallLayers >= 1 && requestedWallLayers <= 3 ? requestedWallLayers :
                 P4BLayerPolicy.Select(seed, stage.Level, requirements.EquipmentValueLimit,
                     requirements.ImportValueLimit, requirements.Residents);
-            float maintenanceFactor = Find.Storyteller?.difficulty?.maintenanceCostFactor ?? 1f;
-            if (cachedCatalog == null || cachedMaintenanceFactor != maintenanceFactor)
-            {
-                cachedCatalog = P4ARuntimeCatalog.Capture();
-                cachedMaintenanceFactor = maintenanceFactor;
-            }
-            TechCatalog catalog = cachedCatalog;
             int plannerDegree = DebugPlannerDegreeNext ?? ProceduralLayoutInput.DefaultPlannerDegree;
             DebugPlannerDegreeNext = null;
             string capturePath = DebugPlannerInputCapturePathNext;
@@ -134,59 +148,58 @@ namespace RealisticBases.Integration
             captureWatch.Stop();
             Stopwatch planningWatch = Stopwatch.StartNew();
             ProceduralLayoutStageTimings totalStageTimings = new ProceduralLayoutStageTimings();
-            IReadOnlyList<string> turretPool = RealisticBasesApi.ResolveTurretPool(settlement, stage.Level, catalog);
-            P4BTurretPlanner.ActiveTurretPoolOverride = turretPool != null && turretPool.Count > 0 ? turretPool : null;
-            try
+            SettlementDefenseContext defenseContext = new SettlementDefenseContext(
+                settlement as Settlement, settlement.Faction?.def?.techLevel ?? TechLevel.Undefined, seed);
+            IReadOnlyList<string> customTurretPool = RealisticBasesApi.ResolveTurretPool(defenseContext);
+            string customMortarDef = RealisticBasesApi.ResolveMortarDefName(defenseContext);
+            for (wallLayers = targetLayers; wallLayers >= 1; wallLayers--)
             {
-                for (wallLayers = targetLayers; wallLayers >= 1; wallLayers--)
-                {
-                    input = new ProceduralLayoutInput(requirements, terrain, seed, catalog,
-                        new LayoutFortificationReservation(wallLayers), resources: resources,
-                        plannerDegree: plannerDegree);
-                    result = ProceduralLayoutPlanner.Plan(input, requireJointSite: true);
-                    capturedInputs?.Add(input);
-                    capturedResults?.Add(result);
-                    AddTimings(totalStageTimings, result.StageTimings);
-                    if (result.Success && P4BPerimeterDepth.Minimum(terrain, result.Layout) == wallLayers) break;
-                    if (wallLayers > 1) layerFallback = result.Success ? "insufficient_perimeter_breach_depth" : result.RejectionCode ?? "plan_rejected";
-                }
-                // Compact-footprint + broad-search fallback: if the first pass failed
-                // (e.g. a river/mountain/jungle map or oversized shelf-less Neolithic rooms),
-                // retry once with a compact roster, 24 sites, broad room packing, and 1 wall layer
-                // before falling back to vanilla BaseGen.
-                if (!result.Success && populationBudget != null)
-                {
-                    int compactResidents = OrdinarySettlementPopulation.Minimum;
-                    OrdinarySettlementBudget compactBudget = compactResidents == requirements.Residents
-                        ? populationBudget
-                        : populationBudget.WithOverride(compactResidents, null, null);
-                    LayoutRequirements compactReq = LayoutRequirements.FromProfile(profile, climate, stage: stage,
-                        populationBudget: compactBudget,
-                        saleStorageStacks: requirements.SaleStorageStacks,
-                        salePerishableStacks: requirements.SalePerishableStacks,
-                        retainedStorageStacks: requirements.RetainedStorageStacks,
-                        retainedPerishableStacks: requirements.RetainedPerishableStacks);
-                    var wideBudget = new LayoutSearchBudget(maxSites: 24, attemptsPerSite: 4,
-                        maxEvaluations: 1500000, maxCandidatesPerRoom: 3000, maxRepairsPerAttempt: 20, maxRouteNodes: 60000);
-                    ProceduralLayoutInput compactInput = new ProceduralLayoutInput(compactReq, terrain, seed, catalog,
-                        new LayoutFortificationReservation(1), budget: wideBudget, resources: resources, plannerDegree: plannerDegree);
-                    ProceduralLayoutResult compactResult = ProceduralLayoutPlanner.Plan(compactInput, requireJointSite: true);
-                    capturedInputs?.Add(compactInput);
-                    capturedResults?.Add(compactResult);
-                    AddTimings(totalStageTimings, compactResult.StageTimings);
-                    if (compactResult.Success)
-                    {
-                        requirements = compactReq;
-                        populationBudget = compactBudget;
-                        input = compactInput;
-                        result = compactResult;
-                        layerFallback = "compact_wide_" + compactResidents;
-                    }
-                }
+                input = new ProceduralLayoutInput(requirements, terrain, seed, catalog,
+                    new LayoutFortificationReservation(wallLayers), resources: resources,
+                    plannerDegree: plannerDegree, customTurretPool: customTurretPool,
+                    customMortarDefName: customMortarDef);
+                result = ProceduralLayoutPlanner.Plan(input, requireJointSite: true);
+                capturedInputs?.Add(input);
+                capturedResults?.Add(result);
+                AddTimings(totalStageTimings, result.StageTimings);
+                if (result.Success && P4BPerimeterDepth.Minimum(terrain, result.Layout) == wallLayers) break;
+                if (wallLayers > 1) layerFallback = result.Success ? "insufficient_perimeter_breach_depth" : result.RejectionCode ?? "plan_rejected";
             }
-            finally
+            // HSK: compact-footprint + broad-search fallback. If the first pass failed
+            // (e.g. a river/mountain/jungle map or oversized shelf-less Neolithic rooms),
+            // retry once with a compact roster, 24 sites, broad room packing, and 1 wall layer
+            // before falling back to vanilla BaseGen.
+            if (!result.Success && populationBudget != null)
             {
-                P4BTurretPlanner.ActiveTurretPoolOverride = null;
+                int compactResidents = OrdinarySettlementPopulation.Minimum;
+                OrdinarySettlementBudget compactBudget = compactResidents == requirements.Residents
+                    ? populationBudget
+                    : populationBudget.WithSizingOverride(compactResidents, null, null);
+                LayoutRequirements compactReq = LayoutRequirements.FromProfile(profile, climate, stage: stage,
+                    populationBudget: compactBudget,
+                    saleStorageStacks: requirements.SaleStorageStacks,
+                    salePerishableStacks: requirements.SalePerishableStacks,
+                    retainedStorageStacks: requirements.RetainedStorageStacks,
+                    retainedPerishableStacks: requirements.RetainedPerishableStacks,
+                    dailyNutritionPerResident: dailyNutrition);
+                var wideBudget = new LayoutSearchBudget(maxSites: 24, attemptsPerSite: 4,
+                    maxEvaluations: 1500000, maxCandidatesPerRoom: 3000, maxRepairsPerAttempt: 20, maxRouteNodes: 60000);
+                ProceduralLayoutInput compactInput = new ProceduralLayoutInput(compactReq, terrain, seed, catalog,
+                    new LayoutFortificationReservation(1), budget: wideBudget, resources: resources, plannerDegree: plannerDegree,
+                    customTurretPool: customTurretPool, customMortarDefName: customMortarDef);
+                ProceduralLayoutResult compactResult = ProceduralLayoutPlanner.Plan(compactInput, requireJointSite: true);
+                capturedInputs?.Add(compactInput);
+                capturedResults?.Add(compactResult);
+                AddTimings(totalStageTimings, compactResult.StageTimings);
+                if (compactResult.Success)
+                {
+                    requirements = compactReq;
+                    populationBudget = compactBudget;
+                    input = compactInput;
+                    result = compactResult;
+                    wallLayers = 1;
+                    layerFallback = "compact_wide_" + compactResidents;
+                }
             }
             planningWatch.Stop();
             string terrainStats = result.Success ? string.Empty : " terrainCells=" + terrain.Width * terrain.Height +

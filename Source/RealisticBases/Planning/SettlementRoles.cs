@@ -255,7 +255,7 @@ namespace RealisticBases.Planning
         // resolved, the settlement cannot equip its tier: the stage steps down one
         // level (keeping adaptations) and the whole kit is re-resolved there. At
         // Neolithic the resolution fails.
-        public static RoleResolutionSet Resolve(TechCatalog catalog, SettlementTechStage stage, RoleTable table = null)
+        public static RoleResolutionSet Resolve(TechCatalog catalog, SettlementTechStage stage, RoleTable table = null, ulong seed = 0)
         {
             if (catalog == null) throw new ArgumentNullException(nameof(catalog));
             if (stage == null) throw new ArgumentNullException(nameof(stage));
@@ -275,6 +275,7 @@ namespace RealisticBases.Planning
                     diagnostics.InsertRange(0, missing.Select(r => EssentialUnresolved + ":" + r.Role));
                     return new RoleResolutionSet(stage, current, resolutions, stepDowns, diagnostics, false, catalog.Digest, table.Digest);
                 }
+                lower = TechStageModel.ApplyResearchProviders(lower, catalog.Research, seed);
                 stepDowns.Add(StepDown + ":" + current.Level + "->" + lower.Level + ":" + EssentialUnresolved + ":" +
                     string.Join(",", missing.Select(r => r.Role.ToString())));
                 current = lower;

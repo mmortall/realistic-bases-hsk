@@ -20,11 +20,10 @@ namespace RealisticBasesHSK
         static RealisticBasesHSKBootstrap()
         {
             RealisticBasesApi.RegisterSizingProvider(new HskSizingProvider());
-            RealisticBasesApi.RegisterAmmoProvider(AmmoProvider);
             RealisticBasesApi.RegisterPostSpawnHook(new HskPostSpawnHook());
             string buildInfo = typeof(RealisticBasesHSKBootstrap).Assembly
                 .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
-            Log.Message($"[RealisticBasesHSK] Registered HSK sizing, Combat Extended ammo, and post-spawn hook (build={buildInfo}).");
+            Log.Message($"[RealisticBasesHSK] Registered HSK sizing and post-spawn hook; Combat Extended ammo is supplied by direct calls (build={buildInfo}).");
         }
     }
 
@@ -35,8 +34,10 @@ namespace RealisticBasesHSK
     {
         public int Priority => 10;
 
-        public void OnSettlementGenerated(Map map, Settlement settlement, RealisticBases.Planning.SettlementTechStageLevel stage, bool usedProceduralLayout)
+        public void OnSettlementGenerated(SettlementPostSpawnContext context)
         {
+            Map map = context?.Map;
+            Settlement settlement = context?.Settlement;
             Faction faction = settlement?.Faction ?? map?.ParentFaction;
             if (map == null || faction == null || faction.IsPlayer || !faction.def.humanlikeFaction) return;
             if (map.generatorDef?.defName == "SettlementPlatform") return;
@@ -239,17 +240,18 @@ namespace RealisticBasesHSK
     {
         public int Priority => 10;
 
-        public bool TrySize(SettlementSizingContext context, ref SettlementSizingOverride result)
+        public SettlementSizingOverride GetSizing(SettlementSizingContext context)
         {
-            if (context == null) return false;
+            if (context == null) return null;
+            SettlementSizingOverride result = new SettlementSizingOverride();
             bool changed = false;
             int targetRes = context.DefaultResidents;
             if (context.ThreatPoints > 0f)
             {
                 // Neolithic lacks Shelf defs (floor-only stockpiles) and Medieval lacks powered compact workshops;
                 // cap pre-industrial settlements so layout search fits cleanly even on rugged HSK terrain.
-                int maxResidents = context.Stage <= RealisticBases.Planning.SettlementTechStageLevel.Neolithic ? 8
-                    : context.Stage == RealisticBases.Planning.SettlementTechStageLevel.Medieval ? 10 : 12;
+                int maxResidents = context.TechLevel <= TechLevel.Neolithic ? 8
+                    : context.TechLevel == TechLevel.Medieval ? 10 : 12;
                 int scaled = Mathf.Clamp(Mathf.RoundToInt(context.ThreatPoints / 250f), context.DefaultResidents, maxResidents);
                 if (scaled > context.DefaultResidents)
                 {
@@ -264,12 +266,13 @@ namespace RealisticBasesHSK
                 result.EquipmentBudget = Mathf.RoundToInt(targetRes * perResident * 1.4f);
                 changed = true;
             }
-            return changed;
+            return changed ? result : null;
         }
     }
 
     // Supplies Combat Extended ammo (via cached CompAmmoUser reflection) to RB-spawned turrets, mortars, and defenders.
-    internal sealed class HskCombatExtendedAmmoProvider : ISettlementAmmoProvider
+    // Not an ISettlementAmmoProvider: RB core and the HSK hooks call TrySupplyTurret/TrySupplyPawn directly.
+    internal sealed class HskCombatExtendedAmmoProvider
     {
         // CE's NPC reload search cap is 40 cells; keep turret reserve ammo within 36 cells so crews can always reload.
         private const int MaxReserveDistanceSquared = 36 * 36;
