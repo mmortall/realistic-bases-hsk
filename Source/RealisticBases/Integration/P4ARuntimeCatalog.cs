@@ -204,12 +204,14 @@ namespace RealisticBases.Integration
                     weaponAmmoDefName: weaponAmmo?.AmmoDef?.defName,
                     weaponAmmoRounds: weaponAmmo?.Rounds ?? 0));
             }
-            List<CatalogResearch> projects = DefDatabase<ResearchProjectDef>.AllDefsListForReading
-                .Select(project => new CatalogResearch(project.defName, Tier(Member(project, "techLevel")),
-                    Names(Member(project, "prerequisites")).Concat(Names(Member(project, "hiddenPrerequisites")))))
-                .ToList();
-            return new TechCatalog("runtime:" + VersionControl.CurrentVersionStringWithRev, defs, projects);
+            return new TechCatalog("runtime:" + VersionControl.CurrentVersionStringWithRev, defs, CaptureResearch());
         }
+
+        // The loaded research tree, as the catalog sees it. Also feeds the HSK derived-research provider.
+        public static List<CatalogResearch> CaptureResearch() => DefDatabase<ResearchProjectDef>.AllDefsListForReading
+            .Select(project => new CatalogResearch(project.defName, Tier(Member(project, "techLevel")),
+                Names(Member(project, "prerequisites")).Concat(Names(Member(project, "hiddenPrerequisites")))))
+            .ToList();
 
         private static bool Select(ThingDef thing, ISet<string> referencedItems, ISet<string> providerAmmoItems, out CatalogCategory category)
         {

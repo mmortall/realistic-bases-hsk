@@ -48,6 +48,7 @@
     <Compile Include="../RealisticBases/Planning/LayoutBonusFields.cs" Link="Planning/LayoutBonusFields.cs" />
     <Compile Include="../RealisticBases/Planning/ProceduralLayoutValidator.cs" Link="Planning/ProceduralLayoutValidator.cs" />
     <Compile Include="../RealisticBases/Planning/SettlementTechStage.cs" Link="Planning/SettlementTechStage.cs" />
+    <Compile Include="../RealisticBases/Planning/DerivedResearchStages.cs" Link="Planning/DerivedResearchStages.cs" />
     <Compile Include="../RealisticBases/Planning/P4BLayerPolicy.cs" Link="Planning/P4BLayerPolicy.cs" />
     <Compile Include="../RealisticBases/Planning/P4BPerimeterDepth.cs" Link="Planning/P4BPerimeterDepth.cs" />
     <Compile Include="../RealisticBases/Planning/P4BFireLane.cs" Link="Planning/P4BFireLane.cs" />

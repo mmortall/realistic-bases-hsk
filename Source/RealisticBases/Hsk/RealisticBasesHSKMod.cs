@@ -21,9 +21,13 @@ namespace RealisticBasesHSK
         {
             RealisticBasesApi.RegisterSizingProvider(new HskSizingProvider());
             RealisticBasesApi.RegisterPostSpawnHook(new HskPostSpawnHook());
+            // HSK research projects have no place in the fixed vanilla stage tables; derive their stages
+            // from the loaded tree so HSK benches, lamps and furniture unlock at the right stage.
+            RealisticBasesApi.RegisterResearchProvider(new RealisticBases.Planning.DerivedResearchStageProvider(
+                RealisticBases.Integration.P4ARuntimeCatalog.CaptureResearch));
             string buildInfo = typeof(RealisticBasesHSKBootstrap).Assembly
                 .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion ?? "unknown";
-            Log.Message($"[RealisticBasesHSK] Registered HSK sizing and post-spawn hook; Combat Extended ammo is supplied by direct calls (build={buildInfo}).");
+            Log.Message($"[RealisticBasesHSK] Registered HSK sizing, derived research and post-spawn hook; Combat Extended ammo is supplied by direct calls (build={buildInfo}).");
         }
     }
 

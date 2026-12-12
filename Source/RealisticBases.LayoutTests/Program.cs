@@ -31,6 +31,7 @@ internal static partial class Program
         Stopwatch watch = Stopwatch.StartNew();
         Run("dense cell collections preserve map and overflow semantics", CellCollections);
         Run("research provider adds stage research without mutating vanilla", ResearchProviderAddsStageResearch);
+        Run("derived research stages respect tech level, depth, prereqs and cycles", DerivedResearchStagesFollowTree);
         Run("non-electric stages reject powered buildings", NonElectricStageRejectsPoweredRoles);
         Run("opt-in weapon downgrade preserves resident role and budget", WeaponDowngradeIsOptInAndPreservesRole);
         Run("stages without table/seat/shelf skip dining and split floor stockpiles", NoShelfStageSkipsDiningAndSplitsFloorStockpiles);

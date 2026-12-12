@@ -363,4 +363,41 @@ internal static partial class Program
             return null;
         }
     }
+
+    private static void DerivedResearchStagesFollowTree()
+    {
+        var projects = new[]
+        {
+            new CatalogResearch("HSK_Neo", TechTier.Neolithic, Array.Empty<string>()),
+            new CatalogResearch("HSK_Med", TechTier.Medieval, new[] { "HSK_Neo" }),
+            new CatalogResearch("HSK_Ind0", TechTier.Industrial, new[] { "HSK_Med" }),
+            new CatalogResearch("HSK_Ind1", TechTier.Industrial, new[] { "HSK_Ind0" }),
+            new CatalogResearch("HSK_Ind2", TechTier.Industrial, new[] { "HSK_Ind1" }),
+            new CatalogResearch("HSK_IndLatePrereqOfMed", TechTier.Industrial, new[] { "HSK_Ind2" }),
+            new CatalogResearch("HSK_MedDependsOnInd", TechTier.Medieval, new[] { "HSK_IndLatePrereqOfMed" }),
+            new CatalogResearch("HSK_Spacer", TechTier.Spacer, new[] { "HSK_Ind2" }),
+            new CatalogResearch("HSK_CycleA", TechTier.Industrial, new[] { "HSK_CycleB" }),
+            new CatalogResearch("HSK_CycleB", TechTier.Industrial, new[] { "HSK_CycleA" })
+        };
+
+        IReadOnlyDictionary<string, SettlementTechStageLevel> stages = DerivedResearchStages.Derive(projects);
+        True(stages["HSK_Neo"] == SettlementTechStageLevel.Neolithic, "neolithic project stays neolithic");
+        True(stages["HSK_Med"] == SettlementTechStageLevel.Medieval, "medieval project stays medieval");
+        True(stages["HSK_Spacer"] == SettlementTechStageLevel.Spacer, "spacer project stays spacer");
+        True(stages["HSK_Ind0"] <= stages["HSK_Ind1"] && stages["HSK_Ind1"] <= stages["HSK_Ind2"],
+            "industrial projects order by prerequisite depth");
+        True(stages["HSK_IndLatePrereqOfMed"] <= stages["HSK_MedDependsOnInd"],
+            "prerequisite never lands later than its dependent");
+        True(stages.ContainsKey("HSK_CycleA") && stages.ContainsKey("HSK_CycleB"),
+            "cyclic prerequisites terminate without overflow");
+
+        var provider = new DerivedResearchStageProvider(() => projects);
+        True(provider.IsResearchDone(new ResearchStageContext(SettlementStage.Medieval, "Unknown_Project", 1UL)) == null,
+            "derived provider passes on unknown projects");
+        SettlementTechStage med = TechStageModel.ApplyResearchProviders(TechStageModel.Create(SettlementTechStageLevel.Medieval),
+            projects, 1UL, new IStageResearchProvider[] { provider });
+        True(med.HasResearch("HSK_Neo") && med.HasResearch("HSK_Med"), "derived research unlocks at stage");
+        True(med.HasResearch("Smithing"), "derived research stays additive with vanilla table");
+        True(!med.HasResearch("HSK_Spacer"), "higher-tier derived research stays locked");
+    }
 }
