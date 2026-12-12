@@ -43,20 +43,19 @@ namespace RealisticBases.Core
                 " assembly loaded; dedicated generator disabled=" + (!Settings.enableP0Generator));
         }
 
-        public override string SettingsCategory() => "Realistic Bases — P0 probes";
+        public override string SettingsCategory() => "RB_SettingsTitle".Translate();
 
         public override void DoSettingsWindowContents(Rect inRect)
         {
             Listing_Standard listing = new Listing_Standard();
             listing.Begin(inRect);
             listing.CheckboxLabeled(
-                "Enable guarded P0 generator for newly visited ordinary hostile human settlements",
+                "RB_EnableGenerator".Translate(),
                 ref Settings.enableP0Generator,
-                "On by default. Does not affect player maps, non-human factions, existing maps, or settlements with an explicit generator override.");
+                "RB_GeneratorTooltip".Translate());
             if (MultiplayerSession.Active && Current.Game != null)
-                listing.Label("This Multiplayer game keeps the host's saved setting (generator " +
-                    (GeneratorSwitch.Enabled ? "on" : "off") + "). Changes here apply to single-player games.");
-            listing.Label("No traps or IEDs are spawned; no resources are injected after setup.");
+                listing.Label((GeneratorSwitch.Enabled ? "RB_MultiplayerOn" : "RB_MultiplayerOff").Translate());
+            listing.Label("RB_GeneratorNote".Translate());
             listing.End();
         }
 

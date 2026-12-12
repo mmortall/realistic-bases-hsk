@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LanguageData>
+  <RB_SettingsTitle>Realistic Bases — P0 probes</RB_SettingsTitle>
+  <RB_EnableGenerator>Enable guarded P0 generator for newly visited ordinary hostile human settlements</RB_EnableGenerator>
+  <RB_GeneratorTooltip>On by default. Does not affect player maps, non-human factions, existing maps, or settlements with an explicit generator override.</RB_GeneratorTooltip>
+  <RB_MultiplayerOn>The host has enabled the generator in this multiplayer save. Changes here apply to single-player games.</RB_MultiplayerOn>
+  <RB_MultiplayerOff>The host has disabled the generator in this multiplayer save. Changes here apply to single-player games.</RB_MultiplayerOff>
+  <RB_GeneratorNote>No traps or IEDs are spawned; no resources are injected after setup.</RB_GeneratorNote>
+  <RB_ConcessionTitle>Garrison concedes</RB_ConcessionTitle>
+  <RB_ConcessionBody>The garrison at {0} is yielding the occupied area to avoid a costly fight. Workers are staying clear, and defenders are falling back. You can take supplies from the area, but defenders may return fire if you follow them.</RB_ConcessionBody>
+  <RB_NoHoldPawn>No active P0 hold pawn on this map.</RB_NoHoldPawn>
+</LanguageData>

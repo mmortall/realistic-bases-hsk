@@ -231,7 +231,7 @@ namespace RealisticBases.AI
         {
             if (holdPawn == null || holdPawn.Dead || !holdPawn.Spawned)
             {
-                Messages.Message("No active P0 hold pawn on this map.", MessageTypeDefOf.RejectInput, false);
+                Messages.Message("RB_NoHoldPawn".Translate(), MessageTypeDefOf.RejectInput, false);
                 return;
             }
             holdPawn.TakeDamage(new DamageInfo(DamageDefOf.Blunt, 5f));

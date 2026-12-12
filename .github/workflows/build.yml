@@ -215,7 +215,7 @@ jobs:
       run: |
         set -euo pipefail
         mkdir -p artifacts/mod/RealisticBases
-        cp -R About Assemblies Defs LICENSE artifacts/mod/RealisticBases/
+        cp -R About Assemblies Defs Languages LICENSE artifacts/mod/RealisticBases/
         (cd artifacts/mod && zip -r "../${{ steps.stamp.outputs.zip }}" RealisticBases/)
         ls -la "artifacts/${{ steps.stamp.outputs.zip }}"
 

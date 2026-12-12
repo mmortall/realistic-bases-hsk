@@ -131,7 +131,7 @@ jobs:
           cp Assemblies/RealisticBases.dll "${MOD_DIR}/Assemblies/RealisticBases.dll"
           cp -R Defs "${MOD_DIR}/Defs"
 
-          for optional in LICENSE README.md Patches 1.7; do
+          for optional in LICENSE README.md Languages Patches 1.7; do
             if [ -e "$optional" ]; then
               cp -R "$optional" "${MOD_DIR}/${optional}"
             fi

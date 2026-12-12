@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LanguageData>
+  <RB_SettingsTitle>写实基地 — P0</RB_SettingsTitle>
+  <RB_EnableGenerator>首次到访普通敌对人类定居点时启用带守军的 P0 基地生成</RB_EnableGenerator>
+  <RB_GeneratorTooltip>默认启用。不影响玩家地图、非人类派系、已有地图或单独指定了生成器的定居点。</RB_GeneratorTooltip>
+  <RB_MultiplayerOn>房主已在此多人游戏存档中启用生成器。此处的更改适用于单人游戏。</RB_MultiplayerOn>
+  <RB_MultiplayerOff>房主已在此多人游戏存档中禁用生成器。此处的更改适用于单人游戏。</RB_MultiplayerOff>
+  <RB_GeneratorNote>不会生成陷阱或简易爆炸装置。初始生成后不会添加资源。</RB_GeneratorNote>
+  <RB_ConcessionTitle>守军让步</RB_ConcessionTitle>
+  <RB_ConcessionBody>为避免伤亡，{0}的守军让出已被占领的区域。工人会避开这里，守军正在撤退。你可以拿走该区域的物资，但追击守军可能招致还击。</RB_ConcessionBody>
+  <RB_NoHoldPawn>此地图上没有正在坚守阵地的 P0 单位。</RB_NoHoldPawn>
+</LanguageData>

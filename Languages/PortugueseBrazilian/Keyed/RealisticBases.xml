@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LanguageData>
+  <RB_SettingsTitle>Bases realistas — P0</RB_SettingsTitle>
+  <RB_EnableGenerator>Ativar a geração P0 de bases com guardas na primeira visita a assentamentos humanos hostis comuns</RB_EnableGenerator>
+  <RB_GeneratorTooltip>Ativado por padrão. Não afeta mapas do jogador, facções não humanas, mapas existentes nem assentamentos com gerador próprio.</RB_GeneratorTooltip>
+  <RB_MultiplayerOn>O anfitrião ativou o gerador neste jogo multijogador salvo. Alterações aqui valem para jogos solo.</RB_MultiplayerOn>
+  <RB_MultiplayerOff>O anfitrião desativou o gerador neste jogo multijogador salvo. Alterações aqui valem para jogos solo.</RB_MultiplayerOff>
+  <RB_GeneratorNote>Não são criadas armadilhas nem minas improvisadas. Nenhum recurso é adicionado após a geração.</RB_GeneratorNote>
+  <RB_ConcessionTitle>Guarnição cede</RB_ConcessionTitle>
+  <RB_ConcessionBody>A guarnição de {0} está cedendo a área ocupada para evitar baixas. Os trabalhadores mantêm distância e os defensores recuam. Você pode pegar suprimentos na área, mas os defensores podem revidar se forem perseguidos.</RB_ConcessionBody>
+  <RB_NoHoldPawn>Nenhum defensor P0 ativo neste mapa.</RB_NoHoldPawn>
+</LanguageData>

@@ -790,10 +790,8 @@ namespace RealisticBases.AI
                 Pawn nearestIntruder = interiorEnemies.OrderBy(p => p.Position.DistanceToSquared(supportCenter)).First();
                 P3Log.Message("INTERIOR_CONCEDED", "map=" + map.uniqueID + " hostileCount=" + interiorEnemies.Count +
                     " position=" + nearestIntruder.Position);
-                Find.LetterStack.ReceiveLetter("Garrison concedes",
-                    "The garrison at " + settlement.LabelCap + " is yielding the occupied area to avoid a costly fight. " +
-                    "Workers are staying clear, and defenders are falling back. You can take supplies from the area, " +
-                    "but defenders may return fire if you follow them.",
+                Find.LetterStack.ReceiveLetter("RB_ConcessionTitle".Translate(),
+                    "RB_ConcessionBody".Translate(settlement.LabelCap),
                     LetterDefOf.NeutralEvent, new LookTargets(nearestIntruder.Position, map));
             }
             else if (wasConceded && !interiorConceded)

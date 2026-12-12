@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LanguageData>
+  <RB_SettingsTitle>현실적인 기지 — P0</RB_SettingsTitle>
+  <RB_EnableGenerator>일반 적대 인간 정착지를 처음 방문할 때 경비가 배치된 P0 기지 생성 사용</RB_EnableGenerator>
+  <RB_GeneratorTooltip>기본적으로 켜져 있습니다. 플레이어 지도, 비인간 세력, 기존 지도, 별도 생성기를 지정한 정착지에는 영향을 주지 않습니다.</RB_GeneratorTooltip>
+  <RB_MultiplayerOn>이 멀티플레이 저장에서 호스트가 생성기를 켰습니다. 여기서 변경한 설정은 싱글플레이에 적용됩니다.</RB_MultiplayerOn>
+  <RB_MultiplayerOff>이 멀티플레이 저장에서 호스트가 생성기를 껐습니다. 여기서 변경한 설정은 싱글플레이에 적용됩니다.</RB_MultiplayerOff>
+  <RB_GeneratorNote>함정과 급조 폭발물은 생성되지 않으며, 초기 생성 후 자원이 추가되지 않습니다.</RB_GeneratorNote>
+  <RB_ConcessionTitle>수비대가 물러남</RB_ConcessionTitle>
+  <RB_ConcessionBody>{0}의 수비대가 피해를 줄이기 위해 점령된 구역에서 물러납니다. 일꾼들은 접근을 피하고 수비병들은 후퇴합니다. 구역의 보급품을 가져갈 수 있지만, 수비병을 뒤쫓으면 응사할 수 있습니다.</RB_ConcessionBody>
+  <RB_NoHoldPawn>이 지도에는 진지를 지키는 활성 P0 병력이 없습니다.</RB_NoHoldPawn>
+</LanguageData>
