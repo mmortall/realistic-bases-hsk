@@ -391,6 +391,44 @@ internal static partial class Program
         True(stages.ContainsKey("HSK_CycleA") && stages.ContainsKey("HSK_CycleB"),
             "cyclic prerequisites terminate without overflow");
 
+        // Industrial thirds on an independent chain: no non-industrial dependent pulls it down.
+        var chain = new CatalogResearch[6];
+        for (int i = 0; i < chain.Length; i++)
+            chain[i] = new CatalogResearch("Chain" + i, TechTier.Industrial, i == 0 ? Array.Empty<string>() : new[] { "Chain" + (i - 1) });
+        IReadOnlyDictionary<string, SettlementTechStageLevel> thirds = DerivedResearchStages.Derive(chain.Reverse());
+        SettlementTechStageLevel[] expectedThirds =
+        {
+            SettlementTechStageLevel.IndustrialEarly, SettlementTechStageLevel.IndustrialEarly,
+            SettlementTechStageLevel.IndustrialMid, SettlementTechStageLevel.IndustrialMid,
+            SettlementTechStageLevel.IndustrialLate, SettlementTechStageLevel.IndustrialLate
+        };
+        True(Enumerable.Range(0, chain.Length).All(i => thirds["Chain" + i] == expectedThirds[i]),
+            "industrial chain splits into early, mid and late thirds by depth");
+
+        // Enumeration order must not change the result, cycles included.
+        var cyclic = new[]
+        {
+            new CatalogResearch("CycA", TechTier.Industrial, new[] { "CycB" }),
+            new CatalogResearch("CycB", TechTier.Industrial, new[] { "CycA" }),
+            new CatalogResearch("CycC", TechTier.Industrial, new[] { "CycA" }),
+            new CatalogResearch("CycD", TechTier.Industrial, new[] { "CycB" })
+        };
+        IReadOnlyDictionary<string, SettlementTechStageLevel> forward = DerivedResearchStages.Derive(cyclic);
+        IReadOnlyDictionary<string, SettlementTechStageLevel> backward = DerivedResearchStages.Derive(cyclic.Reverse());
+        True(cyclic.All(r => forward[r.DefName] == backward[r.DefName]) && forward["CycA"] == forward["CycB"]
+            && forward["CycA"] < forward["CycC"] && forward["CycA"] < forward["CycD"],
+            "derived stages do not depend on enumeration order");
+
+        // A long spacer chain under a medieval dependent is pulled down all the way, in any order.
+        var longChain = new List<CatalogResearch>();
+        for (int i = 0; i < 100; i++)
+            longChain.Add(new CatalogResearch("Long" + i, TechTier.Spacer, i == 0 ? Array.Empty<string>() : new[] { "Long" + (i - 1) }));
+        longChain.Add(new CatalogResearch("LongMedieval", TechTier.Medieval, new[] { "Long99" }));
+        IReadOnlyDictionary<string, SettlementTechStageLevel> pulled = DerivedResearchStages.Derive(longChain);
+        IReadOnlyDictionary<string, SettlementTechStageLevel> pulledReverse = DerivedResearchStages.Derive(Enumerable.Reverse(longChain));
+        True(pulled["Long0"] == SettlementTechStageLevel.Medieval && pulledReverse["Long0"] == SettlementTechStageLevel.Medieval,
+            "long prerequisite chains are pulled down to their earliest dependent");
+
         var provider = new DerivedResearchStageProvider(() => projects);
         True(provider.IsResearchDone(new ResearchStageContext(SettlementStage.Medieval, "Unknown_Project", 1UL)) == null,
             "derived provider passes on unknown projects");
