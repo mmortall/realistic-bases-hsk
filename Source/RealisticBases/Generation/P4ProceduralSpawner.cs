@@ -664,14 +664,17 @@ namespace RealisticBases.Generation
                     }
                     else
                     {
+                        // HSK: Combat Extended turrets are planned as Refuelable but carry CompAmmoUser on the gun
+                        // instead of CompRefuelable; their ammo is loaded by the HSK ammo supplier.
                         CompRefuelable magazine = turret.TryGetComp<CompRefuelable>();
-                        if (magazine == null || power?.PowerNet == null ||
-                            Math.Abs(magazine.Fuel - magazine.Props.fuelCapacity * magazine.Props.initialFuelPercent) > 0.01f ||
-                            !serviceReachable || !coverOk)
+                        bool refuelOk = magazine != null
+                            ? Math.Abs(magazine.Fuel - magazine.Props.fuelCapacity * magazine.Props.initialFuelPercent) <= 0.01f
+                            : HasAmmoUserComp(turret);
+                        if (!refuelOk || power?.PowerNet == null || !serviceReachable || !coverOk)
                             throw new InvalidOperationException("Turret fuel, net or service realization differs from plan");
                         P2Log.Message("PROCEDURAL_TURRET_AUDIT", "map=" + map.uniqueID +
                             " def=" + turret.def.defName + " powerNet=" + power.PowerNet.GetHashCode() +
-                            " fuel=" + magazine.Fuel + "/" + magazine.Props.fuelCapacity +
+                            " fuel=" + (magazine != null ? magazine.Fuel + "/" + magazine.Props.fuelCapacity : "ce-ammo") +
                             " reserve=" + plan.FuelDefName + ":" + plan.ReserveFuelUnits +
                             " cover=" + plan.CoverCells.Count + " serviceReachable=true");
                     }
@@ -737,12 +740,19 @@ namespace RealisticBases.Generation
                 double nutritionPerDay = defenders.Sum(p => (p.needs?.food?.FoodFallPerTickAssumingCategory(HungerCategory.Fed) ?? 0) * 60000);
                 if (quest == null)
                 {
-                    if (layout.FoodSupply != null && layout.FoodSupply.TotalFoodUnits *
-                        startupFood.GetStatValueAbstract(StatDefOf.Nutrition) + 0.00001 < nutritionPerDay * layout.FoodSupply.Days)
-                        throw new InvalidOperationException("Actual resident food demand exceeds the funded first-harvest inventory");
-                    startupFoodUnits = Planned(startupFood.defName, null, layout.FoodSupply?.TotalFoodUnits ?? P5Readiness.FoodUnits(defenders.Count,
+                    // HSK: modded races can eat more than the planned per-resident nutrition and HSK registers
+                    // no IResidentNutritionProvider, so top the first-harvest inventory up to the actual demand
+                    // instead of rejecting the whole procedural settlement.
+                    double unitNutrition = startupFood.GetStatValueAbstract(StatDefOf.Nutrition);
+                    int plannedFood = layout.FoodSupply?.TotalFoodUnits ?? P5Readiness.FoodUnits(defenders.Count,
                         Math.Max(P5Readiness.DefaultDailyNutrition, nutritionPerDay / defenders.Count),
-                        startupFood.GetStatValueAbstract(StatDefOf.Nutrition), startupFoodUnits));
+                        unitNutrition, startupFoodUnits);
+                    if (layout.FoodSupply != null && unitNutrition > 0)
+                    {
+                        int actualNeeded = (int)Math.Ceiling(nutritionPerDay * layout.FoodSupply.Days / unitNutrition);
+                        if (actualNeeded > plannedFood) plannedFood = actualNeeded;
+                    }
+                    startupFoodUnits = Planned(startupFood.defName, null, plannedFood);
                 }
                 List<IntVec3> ammoStorage = storageCells.Select(ToCell).ToList();
                 foreach (Thing turret in turrets.Values.Concat(mortars))
