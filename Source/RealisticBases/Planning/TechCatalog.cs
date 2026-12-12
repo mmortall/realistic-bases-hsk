@@ -431,6 +431,15 @@ namespace RealisticBases.Planning
         public static bool IsNeolithicShelf(CatalogDef def, SettlementTechStage stage) =>
             def != null && stage != null && def.DefName == NeolithicShelfDefName && stage.Level == SettlementTechStageLevel.Neolithic;
 
+        // Neolithic cover exception: HSK gates both Barricade and Sandbags
+        // behind Medieval fortification research, which left a Neolithic
+        // settlement no legal cover and rejected every defended plan with
+        // cover_def_illegal. A stone or wood barricade is a primitive build,
+        // so a Neolithic settlement may build it without that research.
+        public const string NeolithicCoverDefName = "Barricade";
+        public static bool IsNeolithicCover(CatalogDef def, SettlementTechStage stage) =>
+            def != null && stage != null && def.DefName == NeolithicCoverDefName && stage.Level == SettlementTechStageLevel.Neolithic;
+
         public bool IsLegal(string defName, SettlementTechStage stage) => Evaluate(defName, stage).Legal;
         public bool IsLegal(CatalogDef def, SettlementTechStage stage) => Evaluate(def, stage).Legal;
 
@@ -448,7 +457,8 @@ namespace RealisticBases.Planning
             if (stage == null) throw new ArgumentNullException(nameof(stage));
             if (ProhibitedContent.IsProhibited(def)) return CatalogLegality.No(CatalogLegality.Prohibited);
             List<string> missing = def.ResearchPrerequisites.Where(r => !stage.HasResearch(r) &&
-                !(r == NeolithicShelfWaivedResearch && IsNeolithicShelf(def, stage))).ToList();
+                !(r == NeolithicShelfWaivedResearch && IsNeolithicShelf(def, stage)) &&
+                !IsNeolithicCover(def, stage)).ToList();
             if (missing.Count > 0) return CatalogLegality.No(CatalogLegality.ResearchMissing, string.Join(",", missing));
             TechTier tier = EffectiveTechLevel(def);
             if (tier > stage.Ceiling) return CatalogLegality.No(CatalogLegality.AboveCeiling, tier + ">" + stage.Ceiling);
