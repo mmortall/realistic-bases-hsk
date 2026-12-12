@@ -75,8 +75,44 @@ namespace RealisticBasesHSK
 
         internal static Thing Make(ThingDef def, ThingDef stuff)
         {
-            if (stuff == null && def.MadeFromStuff) stuff = GenStuff.DefaultStuffFor(def);
+            if (stuff == null && def != null && def.MadeFromStuff) stuff = GenStuff.DefaultStuffFor(def);
             return ThingMaker.MakeThing(def, stuff);
+        }
+    }
+
+    // Odyssey prefabs (orbital platforms of Empire settlements, ancient structures) list buildings
+    // such as HydroponicsBasin and ElectricStove without stuff, because they are not stuffable in
+    // vanilla. HSK makes them stuffable, so PrefabUtility.SpawnThing logs stuff=null for each one.
+    [HarmonyPatch]
+    internal static class HskStuffSafePrefabPatch
+    {
+        private static readonly MethodInfo MakeThing = AccessTools.Method(typeof(ThingMaker), nameof(ThingMaker.MakeThing),
+            new[] { typeof(ThingDef), typeof(ThingDef) });
+
+        private static readonly MethodInfo MakeWithStuff = AccessTools.Method(typeof(HskStuffSafePowerPatch), nameof(HskStuffSafePowerPatch.Make));
+
+        private static IEnumerable<MethodBase> TargetMethods()
+        {
+            foreach (MethodInfo method in AccessTools.GetDeclaredMethods(typeof(PrefabUtility)))
+                if (method.Name == "SpawnThing" && !method.IsAbstract)
+                    yield return method;
+        }
+
+        private static IEnumerable<CodeInstruction> Transpiler(IEnumerable<CodeInstruction> instructions, MethodBase original)
+        {
+            int replaced = 0;
+            foreach (CodeInstruction instruction in instructions)
+            {
+                if (MakeThing != null && instruction.Calls(MakeThing))
+                {
+                    instruction.opcode = System.Reflection.Emit.OpCodes.Call;
+                    instruction.operand = MakeWithStuff;
+                    replaced++;
+                }
+                yield return instruction;
+            }
+            if (replaced == 0)
+                Log.Warning($"[RealisticBasesHSK] prefab stuff patch found no ThingMaker.MakeThing call in {original?.Name}; prefab buildings may log stuff=null.");
         }
     }
 }
