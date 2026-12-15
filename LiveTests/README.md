@@ -28,13 +28,13 @@ The harness is pinned to a commit on its `main`, which has `save load`, case-pac
 
 ## Building and running
 
-Build the mod and package it as the release does (`About`, `Assemblies`, `Defs`, `LICENSE`), then build the runner.
-Without a local `dotnet`, run both builds in the .NET SDK container:
+Build the mod and package it as the release does (`About`, `Assemblies`, `Defs`, `LICENSE`, `NOTICE`), then build
+the runner. Without a local `dotnet`, run both builds in the .NET SDK container:
 
 ```sh
 docker run --rm -v "$PWD":/mod -v rimworld-nuget:/root/.nuget/packages -w /mod/Source/RealisticBases \
   mcr.microsoft.com/dotnet/sdk:10.0 dotnet build -c Release
-mkdir -p artifacts/mod/RealisticBases && cp -R About Assemblies Defs LICENSE artifacts/mod/RealisticBases/
+mkdir -p artifacts/mod/RealisticBases && cp -R About Assemblies Defs LICENSE NOTICE artifacts/mod/RealisticBases/
 docker run --rm -e GH_TOKEN -v "$PWD":/mod -v rimworld-nuget:/root/.nuget/packages \
   -v rimworld-livetests-cache:/root/.cache/rimworld-livetests -w /mod mcr.microsoft.com/dotnet/sdk:10.0 \
   dotnet msbuild LiveTests/livetests.proj -t:Bundle -p:LiveTestsMods=/mod/artifacts/mod/RealisticBases \

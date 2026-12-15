@@ -105,3 +105,9 @@ Other mods integrate only through the public types of the `RealisticBases.Api` n
 
 Public types outside that namespace are internal to the mod and can change in any release. A breaking API
 change bumps the minor version below 1.0 and the major version from 1.0 on.
+
+## License
+
+Licensed under the [Apache License 2.0](LICENSE). Copyright 2026 Alexey Nikitin and Roman Golovin; portions
+copyright 2026 Sergii Taraban (see [NOTICE](NOTICE)). Forks, addons that depend on the mod and
+redistribution in modpacks are allowed under its terms; redistributions keep the NOTICE.
