@@ -9,4 +9,22 @@
   <RB_ConcessionTitle>Garrison concedes</RB_ConcessionTitle>
   <RB_ConcessionBody>The garrison at {0} is yielding the occupied area to avoid a costly fight. Workers are staying clear, and defenders are falling back. You can take supplies from the area, but defenders may return fire if you follow them.</RB_ConcessionBody>
   <RB_NoHoldPawn>No active P0 hold pawn on this map.</RB_NoHoldPawn>
+  <RB_CageCaptive>Captive from: {0}</RB_CageCaptive>
+  <RB_CageEmpty>Empty</RB_CageEmpty>
+  <RB_NoFaction>no faction</RB_NoFaction>
+  <RB_FreeCaptive>Free the captive ({0})</RB_FreeCaptive>
+  <RB_SeizeCaptive>Enslave the captive ({0}: goodwill -1 to -5)</RB_SeizeCaptive>
+  <RB_CaptiveSeized>{0} has been seized. Goodwill with {1}: {2}.</RB_CaptiveSeized>
+  <RB_SeizedReleased>{0} has been let go. Goodwill with {1}: {2}.</RB_SeizedReleased>
+  <RB_CaptiveThanks>{0} thanks you and heads home. Goodwill with {1}: {2}.</RB_CaptiveThanks>
+  <RB_CaptiveReward>{0} ({1}) thanks you by showing a hidden stash before leaving: {2}.</RB_CaptiveReward>
+  <RB_CaptiveNeedsTreatment>{0} ({1}) is hurt and cannot travel. Draft a doctor and tend the wounds within a day.</RB_CaptiveNeedsTreatment>
+  <RB_CaptiveFlees>{0} ({1}) runs off without a word.</RB_CaptiveFlees>
+  <RB_CaptiveAttacks>{0} ({1}) has gone mad in captivity and attacks!</RB_CaptiveAttacks>
+  <RB_CaptiveJoinTitle>Captive asks to join</RB_CaptiveJoinTitle>
+  <RB_CaptiveJoinText>{0} from {1} asks to join you.\n\nAge: {2}\nRole: {3}\nBest skills: {4}\nTraits: {5}</RB_CaptiveJoinText>
+  <RB_CaptiveJoinAccept>Accept</RB_CaptiveJoinAccept>
+  <RB_CaptiveJoinDecline>Decline and let them go</RB_CaptiveJoinDecline>
+  <RB_CaptiveJoined>{0} joins you.</RB_CaptiveJoined>
+  <RB_CaptiveDeclined>{0} accepts your refusal and leaves in peace.</RB_CaptiveDeclined>
 </LanguageData>

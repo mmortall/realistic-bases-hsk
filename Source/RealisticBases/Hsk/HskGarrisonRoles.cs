@@ -395,7 +395,7 @@ namespace RealisticBasesHSK
             return spawned;
         }
 
-        // Spawns 1-2 captive prisoners of a 3rd hostile non-player faction inside Jail cells (never added to P3Garrison).
+        // Spawns 1-2 captives of other factions inside Jail cells (never added to P3Garrison).
         private static int SpawnJailPrisoners(Map map, Faction settlementFaction, TechLevel tech, List<ClassifiedRoom> rooms)
         {
             ClassifiedRoom jail = rooms.FirstOrDefault(r => r.Role == HskRoomRole.Prison);
@@ -403,12 +403,6 @@ namespace RealisticBasesHSK
 
             List<Building_Bed> prisonBeds = jail.Beds.Where(b => b.ForPrisoners).Take(2).ToList();
             if (prisonBeds.Count == 0) return 0;
-
-            List<Faction> others = (Find.FactionManager?.AllFactionsListForReading ?? new List<Faction>())
-                .Where(f => f != null && f != settlementFaction && !f.IsPlayer && !f.defeated && f.def.humanlikeFaction).ToList();
-            List<Faction> enemies = others.Where(f => f.HostileTo(settlementFaction)).ToList();
-            List<Faction> prisonerFactions = enemies.Count > 0 ? enemies : others;
-            if (prisonerFactions.Count == 0) return 0;
 
             int spawned = 0;
 
@@ -419,43 +413,20 @@ namespace RealisticBasesHSK
                 if (!slot.InBounds(map) || !slot.Walkable(map) || bed.CurOccupants.Any() || slot.GetFirstPawn(map) != null)
                     continue;
 
-                // Drawn per bed: taking the first match gave every settlement captives of one faction.
-                Faction prisonerFaction = prisonerFactions.RandomElement();
-                PawnKindDef kind = prisonerFaction.def.basicMemberKind ?? PawnKindDefOf.Villager;
-                Pawn prisoner = PawnGenerator.GeneratePawn(new PawnGenerationRequest(
-                    kind, prisonerFaction, PawnGenerationContext.NonPlayer, map.Tile));
-                // Disarm prisoner and strip armor/helmets/shields.
-                if (prisoner.equipment?.Primary != null)
-                {
-                    ThingWithComps w = prisoner.equipment.Primary;
-                    prisoner.equipment.Remove(w);
-                    if (!w.Destroyed) w.Destroy();
-                }
-                if (prisoner.inventory?.innerContainer != null)
-                    prisoner.inventory.innerContainer.ClearAndDestroyContents();
-                if (prisoner.apparel != null)
-                {
-                    List<Apparel> worn = prisoner.apparel.WornApparel;
-                    for (int ai = worn.Count - 1; ai >= 0; ai--)
-                    {
-                        Apparel ap = worn[ai];
-                        prisoner.apparel.Remove(ap);
-                        if (!ap.Destroyed) ap.Destroy();
-                    }
-                    TryWearFromPool(prisoner, new[] { "Apparel_Pants" }, prisoner.thingIDNumber, TechLevel.Industrial);
-                    TryWearFromPool(prisoner, new[] { "Apparel_BasicShirt", "Apparel_TribalA" }, prisoner.thingIDNumber + 1, TechLevel.Industrial);
-                    prisoner.Drawer?.renderer?.SetAllGraphicsDirty();
-                }
+                Pawn prisoner = HskCaptives.Generate(settlementFaction, map);
+                if (prisoner == null) break;
+                HskCaptives.ApplyCondition(prisoner, camp: false);
 
                 GenSpawn.Spawn(prisoner, slot, map);
                 prisoner.guest?.SetGuestStatus(settlementFaction, GuestStatus.Prisoner);
                 prisoner.ownership?.ClaimBedIfNonMedical(bed);
+                map.GetComponent<CaptiveMapComponent>()?.held.Add(prisoner);
                 spawned++;
             }
             return spawned;
         }
 
-        private static bool TryWearFromPool(Pawn pawn, string[] pool, int seed, TechLevel tech)
+        internal static bool TryWearFromPool(Pawn pawn, string[] pool, int seed, TechLevel tech)
         {
             if (pool == null || pool.Length == 0 || pawn.apparel == null) return false;
             for (int k = 0; k < pool.Length; k++)

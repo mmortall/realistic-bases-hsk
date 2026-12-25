@@ -75,6 +75,8 @@ namespace RealisticBases.Core
     public static class RBDefOf
     {
         public static Verse.JobDef RB_P3_BoundedRearm;
+        public static Verse.JobDef RB_FreeCaptive;
+        public static Verse.JobDef RB_SeizeCaptive;
         public static MapGeneratorDef RB_P0_Base_Faction;
         public static DutyDef RB_P0_WorkSettlement;
         public static DutyDef RB_P0_HoldPost;

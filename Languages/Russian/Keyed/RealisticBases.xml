@@ -9,4 +9,22 @@
   <RB_ConcessionTitle>Гарнизон уступает</RB_ConcessionTitle>
   <RB_ConcessionBody>Гарнизон поселения «{0}» уступает занятую территорию, чтобы избежать потерь. Рабочие держатся в стороне, а защитники отступают. Вы можете забрать припасы, но если пойдёте за защитниками, они могут открыть ответный огонь.</RB_ConcessionBody>
   <RB_NoHoldPawn>На этой карте нет активного бойца, удерживающего позицию P0.</RB_NoHoldPawn>
+  <RB_CageCaptive>Пленник фракции: {0}</RB_CageCaptive>
+  <RB_CageEmpty>Пусто</RB_CageEmpty>
+  <RB_NoFaction>без фракции</RB_NoFaction>
+  <RB_FreeCaptive>Освободить пленника ({0})</RB_FreeCaptive>
+  <RB_SeizeCaptive>Захватить в рабство ({0}: отношения от -1 до -5)</RB_SeizeCaptive>
+  <RB_CaptiveSeized>{0}: захват. Отношения с фракцией «{1}»: {2}.</RB_CaptiveSeized>
+  <RB_SeizedReleased>{0}: свобода возвращена. Отношения с фракцией «{1}»: {2}.</RB_SeizedReleased>
+  <RB_CaptiveThanks>{0} благодарит вас и уходит домой. Отношения с фракцией «{1}»: {2}.</RB_CaptiveThanks>
+  <RB_CaptiveReward>{0} ({1}) в благодарность показывает тайник и уходит: {2}.</RB_CaptiveReward>
+  <RB_CaptiveNeedsTreatment>{0} ({1}) не может идти из-за ран. Призовите врача и обработайте раны в течение суток.</RB_CaptiveNeedsTreatment>
+  <RB_CaptiveFlees>{0} ({1}) убегает, не сказав ни слова.</RB_CaptiveFlees>
+  <RB_CaptiveAttacks>{0} ({1}) теряет рассудок после плена и нападает!</RB_CaptiveAttacks>
+  <RB_CaptiveJoinTitle>Пленник просится к вам</RB_CaptiveJoinTitle>
+  <RB_CaptiveJoinText>{0} из фракции «{1}» просится к вам.\n\nВозраст: {2}\nРоль: {3}\nЛучшие навыки: {4}\nЧерты: {5}</RB_CaptiveJoinText>
+  <RB_CaptiveJoinAccept>Принять</RB_CaptiveJoinAccept>
+  <RB_CaptiveJoinDecline>Отказать и отпустить</RB_CaptiveJoinDecline>
+  <RB_CaptiveJoined>{0} присоединяется к вам.</RB_CaptiveJoined>
+  <RB_CaptiveDeclined>{0} принимает отказ и мирно уходит.</RB_CaptiveDeclined>
 </LanguageData>
