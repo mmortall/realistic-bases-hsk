@@ -404,12 +404,12 @@ namespace RealisticBasesHSK
             List<Building_Bed> prisonBeds = jail.Beds.Where(b => b.ForPrisoners).Take(2).ToList();
             if (prisonBeds.Count == 0) return 0;
 
-            Faction prisonerFaction = Find.FactionManager?.AllFactionsListForReading?
-                .FirstOrDefault(f => f != null && f != settlementFaction && !f.IsPlayer && f.def.humanlikeFaction && !f.defeated && f.HostileTo(settlementFaction))
-                ?? Find.FactionManager?.AllFactionsListForReading?.FirstOrDefault(f => f != null && f != settlementFaction && !f.IsPlayer && f.def.humanlikeFaction);
-            if (prisonerFaction == null) return 0;
+            List<Faction> others = (Find.FactionManager?.AllFactionsListForReading ?? new List<Faction>())
+                .Where(f => f != null && f != settlementFaction && !f.IsPlayer && !f.defeated && f.def.humanlikeFaction).ToList();
+            List<Faction> enemies = others.Where(f => f.HostileTo(settlementFaction)).ToList();
+            List<Faction> prisonerFactions = enemies.Count > 0 ? enemies : others;
+            if (prisonerFactions.Count == 0) return 0;
 
-            PawnKindDef kind = prisonerFaction.def?.basicMemberKind ?? PawnKindDefOf.Villager;
             int spawned = 0;
 
             foreach (Building_Bed bed in prisonBeds)
@@ -419,6 +419,9 @@ namespace RealisticBasesHSK
                 if (!slot.InBounds(map) || !slot.Walkable(map) || bed.CurOccupants.Any() || slot.GetFirstPawn(map) != null)
                     continue;
 
+                // Drawn per bed: taking the first match gave every settlement captives of one faction.
+                Faction prisonerFaction = prisonerFactions.RandomElement();
+                PawnKindDef kind = prisonerFaction.def.basicMemberKind ?? PawnKindDefOf.Villager;
                 Pawn prisoner = PawnGenerator.GeneratePawn(new PawnGenerationRequest(
                     kind, prisonerFaction, PawnGenerationContext.NonPlayer, map.Tile));
                 // Disarm prisoner and strip armor/helmets/shields.
